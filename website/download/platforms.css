@@ -1,0 +1,35 @@
+/* Downloads page: "choose your platform" cards with logo silhouettes, and the Monzero Box section.
+   Colours come from the site theme tokens (site-shell.css / theme switcher), so light and dark follow. */
+.platform-picker { margin: 8px 0 40px; }
+.platform-picker h2 { font-size: clamp(20px, 2.2vw, 26px); margin: 0 0 6px; }
+.platform-picker > p { color: var(--muted); margin: 0 0 18px; max-width: 62ch; }
+.platform-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 720px) { .platform-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.platform-card { position: relative; display: flex; flex-direction: column; gap: 10px; height: 100%; box-sizing: border-box;
+  padding: 18px 16px 16px; border: 1px solid var(--line); border-radius: var(--radius, 12px); background: var(--surface);
+  color: var(--text); text-decoration: none; transition: border-color .15s ease, transform .15s ease, background-color .15s ease; }
+.platform-card:hover { border-color: var(--accent); background: var(--surface-raised, var(--surface)); transform: translateY(-2px); }
+.platform-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.platform-icon { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 10px;
+  background: var(--input); color: var(--accent); }
+.platform-icon svg { width: 30px; height: 30px; display: block; }
+.platform-name { font-weight: 600; font-size: 16px; line-height: 1.25; }
+.platform-what { color: var(--muted); font-size: 13px; line-height: 1.4; margin-top: -4px; }
+.platform-status { margin-top: auto; align-self: flex-start; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;
+  padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); }
+.platform-status.ready { border-color: var(--accent); color: var(--accent); }
+.platform-card.soon .platform-icon { color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { .platform-card { transition: none; } .platform-card:hover { transform: none; } }
+
+/* Section headings carry the same silhouette */
+.section-icon { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; vertical-align: -8px;
+  margin-right: 10px; background: var(--input); color: var(--accent); }
+.section-icon svg { width: 22px; height: 22px; }
+
+/* Monzero Box: three image kinds side by side */
+.box-kinds { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.box-kinds li { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--input); }
+.box-kinds strong { display: flex; align-items: center; gap: 8px; }
+.box-kinds strong svg { width: 20px; height: 20px; color: var(--accent); flex: none; }
+.box-kinds span { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
