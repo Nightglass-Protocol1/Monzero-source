@@ -280,10 +280,20 @@
     items.forEach(function (i) { if (i.hi > hi || i.lo < lo) off.push(i); });
     return { lo: lo, hi: hi, off: off };
   }
-  // NoirTrade as steps: each interval's last trade from `from` on, carried to now; in a coin, each
-  // USDT price over the coin's USD price then
+  // The amber reference line's source: on XMZ pairs NoirTrade's XMZ/USDT trades; on Monero pairs the
+  // market price, XMR's hourly USD price (and now) from /markets/api.php, so a pair with no swaps
+  // still shows where the market is. {name, trades: [[ms, USD], ...]} or null
+  function refSource() {
+    if (pro.base === "XMZ") return pro.noir && pro.noir.trades ? { name: pro.noir.stale ? "NoirTrade (old)" : "NoirTrade", trades: pro.noir.trades } : null;
+    var h = pro.history.XMR || [], t = h.map(function (x) { return [Number(x[0]) * 1000, Number(x[1])]; });
+    if (pro.usd.XMR > 0) t.push([Date.now(), pro.usd.XMR]);
+    return t.length ? { name: "Market", trades: t } : null;
+  }
+  function refName() { var r = refSource(); return r ? r.name.replace(" (old)", "") : "NoirTrade"; }
+  // The reference line as steps: each interval's last price from `from` on, carried to now; in a coin,
+  // each USD price over the coin's USD price then
   function noirSteps(inUsd, interval, from, now) {
-    var n = pro.noir, byT = {}, times = [], out = [];
+    var n = refSource(), byT = {}, times = [], out = [];
     var before = null;   // the price standing when the chart starts
     ((n && n.trades) || []).forEach(function (tr) {
       var at = Math.floor(Number(tr[0]) / 1000), p = Number(tr[1]);
@@ -346,7 +356,7 @@
       pro.shown.forEach(function (s) { if (s.key === t) parts.push(when(s.t) + " · " + fmt(s.xmz, pro.base === "XMR" ? 4 : 2) + " " + pro.base + " at " + money(s.p) + (pro.unit === "USD" ? " (" + (s.coin === "USDT-BSC" ? "USDT on BNB Chain" : s.coin) + ")" : "")); });
     }
     if (!parts.length) parts.push(when(t - t % iv));
-    return parts.join("; ") + (n !== null ? " · NoirTrade " + money(n) : "");
+    return parts.join("; ") + (n !== null ? " · " + refName() + " " + money(n) : "");
   }
 
   function renderChart() {
@@ -355,13 +365,14 @@
     var up = cssVar("--success", "#93d9b6"), down = cssVar("--danger", "#ff8a9f"), accent = cssVar("--accent", "#6fd3c1");
     var now = Math.floor(Date.now() / 1000), tEnd = now - now % interval, limit = tEnd - (SPAN - 1) * interval;
     var points = chartPoints(inUsd ? MARKETS[pro.base] : [pro.coin], inUsd), noirFirst = Infinity;
-    // NoirTrade's XMZ/USDT line belongs on the XMZ charts only
-    ((pro.base === "XMZ" && pro.noir && pro.noir.trades) || []).forEach(function (tr) { var at = Math.floor(Number(tr[0]) / 1000); if (at >= limit && at < noirFirst) noirFirst = at; });
+    // The reference line: NoirTrade on XMZ charts, the market price on Monero charts
+    var ref = refSource();
+    ((ref && pro.base === "XMZ" && ref.trades) || []).forEach(function (tr) { var at = Math.floor(Number(tr[0]) / 1000); if (at >= limit && at < noirFirst) noirFirst = at; });
     var first = Math.min(noirFirst, (points.filter(function (p) { return p.t >= limit; })[0] || { t: Infinity }).t);
     var tStart = isFinite(first) ? Math.max(limit, first - first % interval - interval) : limit;
     var shown = points.filter(function (p) { return p.t >= tStart; }), cds = candlesOf(shown, interval);
     var drawn = pro.kind === "auto" ? autoKind(shown, cds) : pro.kind;
-    var noirLine = pro.base === "XMZ" && (inUsd || isUsdt(pro.coin) || pro.usd[pro.coin] > 0) ? noirSteps(inUsd, interval, tStart, now) : [];
+    var noirLine = ref && (inUsd || isUsdt(pro.coin) || pro.usd[pro.coin] > 0) ? noirSteps(inUsd, interval, tStart, now) : [];
     var items = drawn === "candles" ? cds.map(function (c) { return { lo: c.l, hi: c.h, v: c.v, t: c.t }; })
       : shown.map(function (p) { return { lo: p.p, hi: p.p, v: p.xmz, t: p.t - p.t % interval }; });
     var range = axisRange(items, noirLine.map(function (s) { return s.p; }));
@@ -396,18 +407,18 @@
       }));
     }
     pro.ext.setData(noirLine.map(function (s) { return { time: s.t, value: s.p }; }));
-    pro.ext.applyOptions({ title: pro.noir && pro.noir.stale ? "NoirTrade (old)" : "NoirTrade" });
+    pro.ext.applyOptions({ title: ref ? ref.name : "NoirTrade" });
     Array.prototype.forEach.call($("kind-group").children, function (x) { x.classList.toggle("on", x.getAttribute("data-kind") === drawn); });
     Array.prototype.forEach.call($("unit-group").children, function (x) { x.classList.toggle("on", (x.getAttribute("data-unit") === "USD") === inUsd); });
     $("unit-coin").textContent = coinName(pro.coin);
     pro.sub = (inUsd ? pro.base + " in USD · all " + pro.base + " pairs" : pro.base + " / " + coinName(pro.coin)) + " · " + (drawn === "candles" ? "candles" : "one dot per swap") +
-      (noirLine.length ? " · amber: NoirTrade" : "") + (range && range.off.length ? " · " + range.off.length + (range.off.length === 1 ? " tiny swap" : " tiny swaps") + " off the scale" : "");
+      (noirLine.length ? " · amber: " + (pro.base === "XMZ" ? "NoirTrade" : "market price") : "") + (range && range.off.length ? " · " + range.off.length + (range.off.length === 1 ? " tiny swap" : " tiny swaps") + " off the scale" : "");
     $("chart-sub").textContent = pro.sub;
     if (shown.length) empty.hidden = true;
     else {
       empty.hidden = false;
       empty.textContent = (inUsd ? "No completed swaps in this time range yet." : "No completed " + pro.base + "/" + coinName(pro.coin) + " swaps in this time range yet.") +
-        (noirLine.length ? " The amber line is NoirTrade." : "");
+        (noirLine.length ? (pro.base === "XMZ" ? " The amber line is NoirTrade." : " The amber line is Monero's market price.") : "");
     }
     pro.chart.timeScale().fitContent();
   }
@@ -488,7 +499,18 @@
     var c = $("pro-chg");
     if (last && before) { var ch = (last.px / before.px - 1) * 100; c.textContent = (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%"; c.className = ch >= 0 ? "up" : "down"; }
     else { c.textContent = "—"; c.className = ""; }
-    $("pro-vol").textContent = fmt(vol, pro.base === "XMR" ? 4 : 0) + " " + pro.base;
+    $("pro-vol").textContent = vol > 0 ? fmt(vol, pro.base === "XMR" ? 4 : 0) + " " + pro.base : "—";
+    showMarket();
+  }
+  // The market price in the pair's coin, for pairs with or without swaps here: Monero's from its USD
+  // price, XMZ's from NoirTrade's last trade (USDT), over the coin's USD price
+  function showMarket() {
+    var el = $("pro-mkt");
+    if (!el) return;
+    var baseUsd = pro.base === "XMR" ? pro.usd.XMR : (pro.noir && !pro.noir.stale ? Number(pro.noir.last) : 0);
+    var coinUsd = isUsdt(pro.coin) ? 1 : pro.usd[pro.coin];
+    el.textContent = baseUsd > 0 && coinUsd > 0 ? price(baseUsd / coinUsd) + " " + coinName(pro.coin) : "—";
+    el.title = baseUsd > 0 ? "$" + price(baseUsd) + " per " + pro.base : "";
   }
 
   function noRelay(why) {
