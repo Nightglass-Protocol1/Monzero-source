@@ -33,3 +33,8 @@
 .box-kinds strong { display: flex; align-items: center; gap: 8px; }
 .box-kinds strong svg { width: 20px; height: 20px; color: var(--accent); flex: none; }
 .box-kinds span { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
+
+/* Monzero Box: download buttons and the Docker commands */
+.box-get { margin-top: 18px; display: grid; gap: 10px; }
+.box-get pre { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--input);
+  overflow-x: auto; max-width: 100%; font: 13px/1.5 var(--mono, ui-monospace, monospace); color: var(--text); }
