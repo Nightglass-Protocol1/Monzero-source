@@ -4,8 +4,8 @@
 (function () {
   "use strict";
   // Categorical palette (validated, dark-surface variants), fixed per coin — never by rank.
-  var COLOR = { BTC: "#3987e5", LTC: "#d95926", BNB: "#199e70", ETH: "#c98500", SOL: "#d55181" };
-  var ORDER = ["BTC", "LTC", "BNB", "ETH", "SOL"];
+  var COLOR = { BTC: "#3987e5", LTC: "#d95926", BNB: "#199e70", ETH: "#c98500", SOL: "#d55181", XMR: "#ff6600" };
+  var ORDER = ["BTC", "LTC", "BNB", "ETH", "SOL", "XMR"];
 
   function usd(v) {
     if (v == null) return "—";

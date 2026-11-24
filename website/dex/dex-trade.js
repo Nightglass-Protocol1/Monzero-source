@@ -47,7 +47,7 @@
   (function () { var m = /[?&]wallet=(3847[1-5])(&|$)/.exec(location.search); if (m) { PORTS = [Number(m[1])]; STORE += "-" + m[1]; } })();
   var OWNER_GAS = 1500000n, CLAIMER_GAS = 500000n;   // what the wallet's engine wants in reserve, in gas units
 
-  var st = {
+  var st = { base: "XMZ",
     coin: "ETH", listings: [], side: "buy", link: null, account: "", status: null, wallets: null,
     pairing: null, note: "", error: "", busy: "", paying: "", told: "", stageKey: "", stageSince: 0, limits: {}, timer: null, form: { xmz: "", price: "", min: "", life: "6", days: "" }, parts: {}, dismissed: ""
   };
@@ -749,7 +749,14 @@
   }
   function render() {
     var h = "", c = chain();
-    if (!c) {
+    if (st.base === "XMR") {
+      // Monero pairs run in the desktop wallet (Linux and Windows, v1.3.8): it holds the XMR in its own
+      // Monero wallet; this page shows the offers and swaps only
+      h = '<p class="pro-order-lede">Trade XMR for ' + esc(st.coin === "USDT-BSC" ? "USDT (BNB Chain)" : st.coin === "USDT" ? "USDT (Solana)" : st.coin) +
+        ' in the <strong>Monzero wallet</strong> for Linux or Windows (v1.3.8 or later): open <em>Exchange</em> and pick the XMR pair. The wallet runs Monero\'s own wallet program for the XMR side; nobody holds your coins.</p>' +
+        '<p class="tp-note">Monero pairs are not traded from this page or the phone app yet. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
+        '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="/swaps/">How swaps work</a></div>';
+    } else if (!c) {
       h = '<p class="pro-order-lede">Pick ETH, BNB or SOL to trade from this page with MetaMask or Phantom.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the app</a></div>';
     } else if (sol() ? !solProvider() : !window.ethereum) {
@@ -889,7 +896,8 @@
   });
   document.addEventListener("monzero-dex-book", function (e) {
     var d = e.detail || {};
-    if (d.coin && d.coin !== st.coin) { st.coin = d.coin; st.error = ""; st.note = ""; }
+    var base = d.base === "XMR" ? "XMR" : "XMZ";
+    if ((d.coin && d.coin !== st.coin) || base !== st.base) { st.coin = d.coin || st.coin; st.base = base; st.error = ""; st.note = ""; }
     st.listings = d.listings || [];
     loadLimits(); render();
   });

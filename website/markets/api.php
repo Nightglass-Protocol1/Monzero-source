@@ -25,6 +25,7 @@ $COINS = [
     'BNB' => ['id' => 'binancecoin', 'name' => 'BNB'],
     'ETH' => ['id' => 'ethereum',    'name' => 'Ethereum'],
     'SOL' => ['id' => 'solana',      'name' => 'Solana'],
+    'XMR' => ['id' => 'monero',      'name' => 'Monero'],
 ];
 
 // The real mainnet atomic-swap test settlements. These are SETTLEMENT amounts, not a

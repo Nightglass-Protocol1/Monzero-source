@@ -1,6 +1,6 @@
-/* Monzero DEX — Atomic-style swap UI (demo). Every pair is XMZ <-> a counter coin.
-   Rates are INDICATIVE only: there is no live price feed or trading on this page;
-   real swaps run in the Monzero app. No external requests. */
+/* Monzero DEX — Atomic-style swap UI (demo). Each pair is XMZ or Monero (XMR) against a coin.
+   Rates are INDICATIVE only: there is no live price feed or trading in this calculator; real
+   swaps run in the Monzero app. */
 (function () {
   "use strict";
   // Indicative USD anchors purely to compute a plausible receive amount. XMZ uses the DEX's
@@ -8,27 +8,37 @@
   // markets feed answers.
   var COINS = {
     XMZ: { name: "Monzero", usd: 0.01, dp: 4 },
+    XMR: { name: "Monero", usd: 300, dp: 6 },
     BNB: { name: "BNB", usd: 600, dp: 6 },
     ETH: { name: "Ethereum", usd: 3500, dp: 6 },
     SOL: { name: "Solana", usd: 190, dp: 6 },
     USDT: { name: "Tether (Solana)", usd: 1, dp: 2 },
     "USDT-BSC": { name: "Tether (BNB Chain)", usd: 1, dp: 2 }
   };
-  // The pairs open to the public. Bitcoin and Litecoin are not listed while they are being
-  // finished (12 Nov 2026); put them back here, in PAIRS below and in /dex/api.php when they open.
-  var COUNTERS = ["ETH", "BNB", "SOL", "USDT", "USDT-BSC"];
-  // USDT (on Solana) shows as "soon" until /dex/api.php marks it live (when its limits are signed)
-  var STATUS = { ETH: "live", BNB: "live", SOL: "live", USDT: "live", "USDT-BSC": "live" };
+  // The pairs shown, by the coin traded against (the base). XMR/XMZ is two swaps through BNB, SOL
+  // or USDT (the wallet's XMR/XMZ tile). Monero pairs run in the desktop wallet (Linux and Windows,
+  // v1.3.8); XMR/ETH stays "soon" until its own real-funds test. Bitcoin and Litecoin are not listed
+  // while they are being finished (12 Nov 2026); put them back here, in MARKETS below and in
+  // /dex/api.php when they open.
+  var COUNTERS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC", "XMR"], XMR: ["BNB", "USDT-BSC", "SOL", "USDT", "ETH", "XMZ"] };
+  // Status per pair ("XMZ/ETH", "XMR/BNB"), as /dex/api.php reports it; the route is one pair either way
+  var STATUS = { "XMZ/ETH": "live", "XMZ/BNB": "live", "XMZ/SOL": "live", "XMZ/USDT": "live", "XMZ/USDT-BSC": "live", "XMZ/XMR": "live",
+    "XMR/BNB": "live", "XMR/USDT-BSC": "live", "XMR/SOL": "live", "XMR/USDT": "live", "XMR/ETH": "soon" };
   // Project fee per pair: SOL dynamic 0.1%–0.5% (floor used for indicative math);
   // EVM (BNB/ETH) fee to be decided. See dex-mainnet/go-live for the live policy.
-  var FEES = { BNB: 0, ETH: 0, SOL: 0.001, USDT: 0, "USDT-BSC": 0 };
-  var FEE_LABEL = { BNB: "TBD", ETH: "TBD", SOL: "0.1%–0.5%", USDT: "0", "USDT-BSC": "0" };
+  var FEES = { "XMZ/SOL": 0.001 };
+  var FEE_LABEL = { "XMZ/BNB": "TBD", "XMZ/ETH": "TBD", "XMZ/SOL": "0.1%–0.5%", "XMZ/USDT": "0", "XMZ/USDT-BSC": "0", "XMZ/XMR": "each swap's own" };
 
-  var state = { dir: "xmz-to-coin", coin: "ETH" }; // dir: which way XMZ flows
+  var state = { dir: "base-to-coin", base: "XMZ", coin: "ETH" }; // dir: which way the base coin flows
   var $ = function (id) { return document.getElementById(id); };
+  // The pair's name: "XMZ/ETH", "XMR/BNB"; XMR/XMZ either way round is the one route pair
+  function pairId() { return (state.base === "XMR" && state.coin === "XMZ") ? "XMZ/XMR" : state.base + "/" + state.coin; }
+  function pairLabel(id) { return id === "XMZ/XMR" ? "XMR / XMZ" : id.replace("/", " / "); }
+  function isRoute() { return pairId() === "XMZ/XMR"; }
+  function isXmr() { return state.base === "XMR" || state.coin === "XMR"; }
   function sym(side) { // the ticker on a given side
-    if (side === "send") return state.dir === "xmz-to-coin" ? "XMZ" : state.coin;
-    return state.dir === "xmz-to-coin" ? state.coin : "XMZ";
+    if (side === "send") return state.dir === "base-to-coin" ? state.base : state.coin;
+    return state.dir === "base-to-coin" ? state.coin : state.base;
   }
   function fmt(n, dp) {
     if (!isFinite(n)) return "0";
@@ -36,61 +46,69 @@
     return s.indexOf(".") >= 0 ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
   }
 
-  function coinButtonHTML(ticker, fixed) {
+  function coinButtonHTML(ticker) {
     return '<span class="cdot" data-c="' + ticker + '">' + ticker.slice(0, 1) + '</span>' +
-      '<span>' + ticker + '</span><span class="ccaret">' + (fixed ? "" : "▾") + '</span>';
+      '<span>' + ticker + '</span><span class="ccaret">▾</span>';
   }
 
   function renderCoinButtons() {
-    var sendT = sym("send"), recvT = sym("recv");
-    var sendFixed = sendT === "XMZ", recvFixed = recvT === "XMZ";
-    var sc = $("send-coin"), rc = $("recv-coin");
-    sc.innerHTML = coinButtonHTML(sendT, sendFixed);
-    rc.innerHTML = coinButtonHTML(recvT, recvFixed);
-    sc.className = "coin-pick" + (sendFixed ? " fixed" : "");
-    rc.className = "coin-pick" + (recvFixed ? " fixed" : "");
-    sc.disabled = sendFixed;
-    rc.disabled = recvFixed;
+    // The base side picks XMZ or XMR; the other side picks the coin traded against it
+    $("send-coin").innerHTML = coinButtonHTML(sym("send"));
+    $("recv-coin").innerHTML = coinButtonHTML(sym("recv"));
+    $("send-coin").className = $("recv-coin").className = "coin-pick";
+    $("send-coin").disabled = $("recv-coin").disabled = false;
   }
 
   function recalc() {
-    var sT = sym("send"), rT = sym("recv");
+    var sT = sym("send"), rT = sym("recv"), id = pairId();
     var amt = parseFloat($("send-amount").value) || 0;
     var rate = COINS[sT].usd / COINS[rT].usd;      // rT units per 1 sT
     var gross = amt * rate;
-    var FEE = FEES[state.coin] || 0;
-    var feeText = FEE_LABEL[state.coin] || "\u2014";
+    var FEE = FEES[id] || 0;
+    var feeText = FEE_LABEL[id] || "TBD";
     var out = gross * (1 - FEE);
     $("recv-amount").value = fmt(out, COINS[rT].dp);
     // A small rate (1 XMZ in ETH) needs more places than the amount fields show
     var rateDp = rate > 0 && rate < 0.001 ? Math.min(14, 2 - Math.floor(Math.log(rate) / Math.LN10)) : COINS[rT].dp;
     $("d-rate").textContent = "1 " + sT + " ≈ " + fmt(rate, rateDp) + " " + rT;
-    $("d-time").textContent = (rT === "XMZ" || sT === "XMZ") ? "~20–40 min" : "~20–40 min";
-    var pairCoin = state.coin;
+    // XMR locks need 10 Monero blocks and witness checks; the route is two swaps one after the other
+    $("d-time").textContent = isRoute() ? "~1.5–2 h (two swaps)" : isXmr() ? "~40–60 min" : "~20–40 min";
     var pf = $("d-projfee"); if (pf) pf.textContent = feeText;
-    var rp = $("reveal-pair"); if (rp) rp.textContent = "XMZ / " + pairCoin;
+    var rp = $("reveal-pair"); if (rp) rp.textContent = pairLabel(id);
+    var xn = $("reveal-xmr"); if (xn) xn.hidden = !isXmr();
+    var sn = $("reveal-soon"); if (sn) sn.hidden = STATUS[id] === "live" || STATUS[id] === "beta";
+    var go = $("swap-go"); if (go) go.textContent = STATUS[id] === "soon" ? pairLabel(id) + " · coming soon" : "Start atomic swap";
   }
+
+  function pick(base, coin) { state.base = base; state.coin = coin; renderCoinButtons(); renderPairs(); recalc(); closeMenus(); }
 
   function renderPairs() {
     var ul = $("pairs"); if (!ul) return;
     ul.innerHTML = "";
-    COUNTERS.forEach(function (c) {
-      var li = document.createElement("li");
-      li.setAttribute("role", "button");
-      li.setAttribute("tabindex", "0");
-      var live = STATUS[c] === "live", label = live ? "live" : (STATUS[c] === "beta" ? "beta" : "soon");
-      li.innerHTML =
-        '<span class="pair-coins"><span class="cdot" data-c="XMZ">X</span><span class="cdot" data-c="' + c + '">' + c.slice(0, 1) + '</span></span>' +
-        '<span class="pair-name">XMZ / ' + c + '</span>' +
-        '<span class="pair-status ' + (live ? "live" : "") + '">' + label + '</span>';
-      function pick() { state.coin = c; renderCoinButtons(); recalc(); closeMenus(); }
-      li.addEventListener("click", pick);
-      li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
-      ul.appendChild(li);
+    var seen = {};
+    ["XMZ", "XMR"].forEach(function (base) {
+      COUNTERS[base].forEach(function (c) {
+        var id = (base === "XMR" && c === "XMZ") ? "XMZ/XMR" : base + "/" + c;
+        if (seen[id]) return; seen[id] = true;
+        var li = document.createElement("li");
+        li.setAttribute("role", "button");
+        li.setAttribute("tabindex", "0");
+        if (id === pairId()) li.setAttribute("aria-current", "true");
+        var st = STATUS[id], live = st === "live", label = live ? "live" : (st === "beta" ? "beta" : "soon");
+        var a = id === "XMZ/XMR" ? "XMR" : base, b = id === "XMZ/XMR" ? "XMZ" : c;
+        li.innerHTML =
+          '<span class="pair-coins"><span class="cdot" data-c="' + a + '">' + a.slice(0, 1) + '</span><span class="cdot" data-c="' + b + '">' + b.slice(0, 1) + '</span></span>' +
+          '<span class="pair-name">' + pairLabel(id) + (id === "XMZ/XMR" ? ' <small>2 swaps</small>' : "") + '</span>' +
+          '<span class="pair-status ' + (live ? "live" : "") + '">' + label + '</span>';
+        var go = function () { pick(base, c); };
+        li.addEventListener("click", go);
+        li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+        ul.appendChild(li);
+      });
     });
   }
 
-  // Coin dropdown for the counter-coin side
+  // Coin dropdowns: the base side lists XMZ and XMR; the other side the coins traded against the base
   var openMenu = null;
   function closeMenus() {
     if (openMenu) { openMenu.remove(); openMenu = null; }
@@ -99,15 +117,22 @@
   }
   function openCoinMenu(btn) {
     if (openMenu) { closeMenus(); return; }
+    var isBase = (btn.id === "send-coin") === (state.dir === "base-to-coin");
     var tpl = $("coin-menu-tpl");
     var menu = tpl.content.firstElementChild.cloneNode(true);
-    COUNTERS.forEach(function (c) {
+    (isBase ? ["XMZ", "XMR"] : COUNTERS[state.base]).forEach(function (c) {
       var b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "option");
-      if (c === state.coin) b.setAttribute("aria-selected", "true");
-      b.innerHTML = '<span class="cdot" data-c="' + c + '">' + c.slice(0, 1) + '</span><span>' + c + '</span><small>' + COINS[c].name + '</small>';
-      b.addEventListener("click", function () { state.coin = c; renderCoinButtons(); recalc(); closeMenus(); });
+      if (c === (isBase ? state.base : state.coin)) b.setAttribute("aria-selected", "true");
+      var id = isBase ? null : ((state.base === "XMR" && c === "XMZ") ? "XMZ/XMR" : state.base + "/" + c);
+      var note = id === "XMZ/XMR" ? "two swaps" : (id && STATUS[id] === "soon" ? "soon" : COINS[c].name);
+      b.innerHTML = '<span class="cdot" data-c="' + c + '">' + c.slice(0, 1) + '</span><span>' + c + '</span><small>' + note + '</small>';
+      b.addEventListener("click", function () {
+        if (!isBase) { pick(state.base, c); return; }
+        // A new base keeps the coin when it trades against it, else takes the base's first pair
+        pick(c, COUNTERS[c].indexOf(state.coin) >= 0 && state.coin !== c ? state.coin : COUNTERS[c][0]);
+      });
       menu.appendChild(b);
     });
     var card = $("swapcard");
@@ -131,19 +156,19 @@
     }).catch(function () {});
     fetch("/dex/api.php", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       (d.pairs || []).forEach(function (p) {
-        var c = p && typeof p.pair === "string" ? p.pair.replace("XMZ/", "") : "";
-        if (STATUS[c] && (p.status === "live" || p.status === "beta" || p.status === "soon")) STATUS[c] = p.status;
+        var id = p && typeof p.pair === "string" ? p.pair : "";
+        if (STATUS[id] && (p.status === "live" || p.status === "beta" || p.status === "soon")) STATUS[id] = p.status;
       });
-      renderPairs();
+      renderPairs(); recalc();
     }).catch(function () {});
     $("send-amount").addEventListener("input", recalc);
     $("swap-flip").addEventListener("click", function () {
-      state.dir = state.dir === "xmz-to-coin" ? "coin-to-xmz" : "xmz-to-coin";
+      state.dir = state.dir === "base-to-coin" ? "coin-to-base" : "base-to-coin";
       // keep the typed number as the new "send" amount
       renderCoinButtons(); recalc(); closeMenus();
     });
-    $("send-coin").addEventListener("click", function (e) { if (!this.disabled) { e.stopPropagation(); openCoinMenu(this); } });
-    $("recv-coin").addEventListener("click", function (e) { if (!this.disabled) { e.stopPropagation(); openCoinMenu(this); } });
+    $("send-coin").addEventListener("click", function (e) { e.stopPropagation(); openCoinMenu(this); });
+    $("recv-coin").addEventListener("click", function (e) { e.stopPropagation(); openCoinMenu(this); });
     $("swap-go").addEventListener("click", function () {
       var rev = $("swap-reveal");
       rev.hidden = !rev.hidden;
@@ -166,8 +191,11 @@
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   if (!$("mode-pro")) return;
-  var PAIRS = ["ETH", "BNB", "SOL", "USDT", "USDT-BSC"];   // Bitcoin and Litecoin are not listed for now (see COUNTERS above)
-  var NAME = { BTC: "Bitcoin", ETH: "Ethereum", BNB: "BNB", LTC: "Litecoin", SOL: "Solana", USDT: "USDT (Solana)", "USDT-BSC": "USDT (BNB Chain)" };
+  // The markets shown, by the coin traded against (the base): XMZ pairs, and Monero (XMR) pairs,
+  // which the desktop wallet trades (v1.3.8). Bitcoin and Litecoin are not listed for now (see COUNTERS above).
+  var MARKETS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC"], XMR: ["BNB", "USDT-BSC", "SOL", "USDT"] };
+  var ATOMS = { XMZ: 1e11, XMR: 1e12 };   // atomic units per coin of the base
+  var NAME = { XMR: "Monero", BTC: "Bitcoin", ETH: "Ethereum", BNB: "BNB", LTC: "Litecoin", SOL: "Solana", USDT: "USDT (Solana)", "USDT-BSC": "USDT (BNB Chain)" };
   var EXPLORER = { BTC: "https://mempool.space/tx/", ETH: "https://etherscan.io/tx/", BNB: "https://bscscan.com/tx/", LTC: "https://litecoinspace.org/tx/", SOL: "https://explorer.solana.com/tx/", USDT: "https://explorer.solana.com/tx/", "USDT-BSC": "https://bscscan.com/tx/" };
   // A recorded trade's claim on its chain's explorer (Solana's test cluster is named in the link)
   function claimLink(p) { return EXPLORER[pro.coin] + encodeURIComponent(p.tx) + (p.chainId === 501000102 ? "?cluster=devnet" : ""); }
@@ -177,7 +205,7 @@
   var TF = { "1h": 3600, "4h": 14400, "1D": 86400 };
   var DEC = { ETH: 18, BNB: 18, SOL: 9, USDT: 6, "USDT-BSC": 18 };
   var SPAN = 120;   // chart intervals across the chart, at most
-  var pro = { coin: "ETH", tf: "1h", rendered: false, timer: null, chart: null, candles: null, dots: null, vol: null, ext: null, noir: null, range: null,
+  var pro = { base: "XMZ", coin: "ETH", tf: "1h", rendered: false, timer: null, chart: null, candles: null, dots: null, vol: null, ext: null, noir: null, range: null,
     unit: "USD", kind: "auto", prints: {}, history: {}, shown: [], cds: [], noirLine: [], drawn: "trades", sub: "", loads: 0, usd: {}, gen: 0 };
   // A swap under this share of the volume on the chart does not stretch the price axis (a 1 XMZ
   // test trade at a far-off price would otherwise press every real trade flat)
@@ -190,11 +218,13 @@
   // The coin's smallest unit: wei (18 decimals), or lamports on Solana (9)
   function wei(hex) { return parseInt(hex, 16) / (pro.coin === "USDT" ? 1e6 : pro.coin === "SOL" ? 1e9 : 1e18); }
   function coinOf(l) { return UTXO[pro.coin] ? Number(l.coin) / 1e8 : wei(l.value); }
-  function coins(atoms) { return Number(atoms) / 1e11; }
+  function coins(atoms) { return Number(atoms) / ATOMS[pro.base]; }
+  // The relays' name of the selected market ("ETH/XMZ", "BNB/XMR"), and of another coin's in the same base
+  function key(c) { return (c || pro.coin) + "/" + pro.base; }
   function pDot(t) { return '<span class="cdot" data-c="' + t + '">' + t.slice(0, 1) + '</span>'; }
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return "&#" + c.charCodeAt(0) + ";"; }); }
   function get(what, extra) {
-    return fetch("/dex/relay.php?what=" + what + "&pair=" + encodeURIComponent(pro.coin + "/XMZ") + (extra || ""), { cache: "no-store" })
+    return fetch("/dex/relay.php?what=" + what + "&pair=" + encodeURIComponent(key()) + (extra || ""), { cache: "no-store" })
       .then(function (r) { return r.json(); });
   }
   function cssVar(name, fallback) { var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim(); return v || fallback; }
@@ -220,8 +250,8 @@
   function chartPoints(coins, inUsd) {
     var out = [];
     coins.forEach(function (c) {
-      (pro.prints[c] || []).forEach(function (pr) {
-        var value = parseInt(String(pr.value), 16) / Math.pow(10, DEC[c] || 18), xmz = Number(pr.xmz) / 1e11;
+      (pro.prints[key(c)] || []).forEach(function (pr) {
+        var value = parseInt(String(pr.value), 16) / Math.pow(10, DEC[c] || 18), xmz = Number(pr.xmz) / ATOMS[pro.base];
         var p = value / xmz;
         if (inUsd) { var u = usdAt(c, Number(pr.at)); if (!(u > 0)) return; p *= u; }
         if (p > 0 && xmz > 0) out.push({ t: Number(pr.at), p: p, xmz: xmz, coin: c });
@@ -311,9 +341,9 @@
     var iv = TF[pro.tf], parts = [], n = null;
     pro.noirLine.forEach(function (s) { if (s.t <= t) n = s.p; });
     if (pro.drawn === "candles") {
-      pro.cds.forEach(function (c) { if (c.t === t) parts.push(when(t) + " · O " + price(c.o) + " H " + price(c.h) + " L " + price(c.l) + " C " + price(c.c) + " · " + c.n + (c.n === 1 ? " swap, " : " swaps, ") + fmt(c.v, 0) + " XMZ"); });
+      pro.cds.forEach(function (c) { if (c.t === t) parts.push(when(t) + " · O " + price(c.o) + " H " + price(c.h) + " L " + price(c.l) + " C " + price(c.c) + " · " + c.n + (c.n === 1 ? " swap, " : " swaps, ") + fmt(c.v, pro.base === "XMR" ? 4 : 0) + " " + pro.base); });
     } else {
-      pro.shown.forEach(function (s) { if (s.key === t) parts.push(when(s.t) + " · " + fmt(s.xmz, 2) + " XMZ at " + money(s.p) + (pro.unit === "USD" ? " (" + (s.coin === "USDT-BSC" ? "USDT on BNB Chain" : s.coin) + ")" : "")); });
+      pro.shown.forEach(function (s) { if (s.key === t) parts.push(when(s.t) + " · " + fmt(s.xmz, pro.base === "XMR" ? 4 : 2) + " " + pro.base + " at " + money(s.p) + (pro.unit === "USD" ? " (" + (s.coin === "USDT-BSC" ? "USDT on BNB Chain" : s.coin) + ")" : "")); });
     }
     if (!parts.length) parts.push(when(t - t % iv));
     return parts.join("; ") + (n !== null ? " · NoirTrade " + money(n) : "");
@@ -324,13 +354,14 @@
     if (!ensureChart()) { empty.hidden = false; empty.textContent = "The chart could not load."; return; }
     var up = cssVar("--success", "#93d9b6"), down = cssVar("--danger", "#ff8a9f"), accent = cssVar("--accent", "#6fd3c1");
     var now = Math.floor(Date.now() / 1000), tEnd = now - now % interval, limit = tEnd - (SPAN - 1) * interval;
-    var points = chartPoints(inUsd ? PAIRS : [pro.coin], inUsd), noirFirst = Infinity;
-    ((pro.noir && pro.noir.trades) || []).forEach(function (tr) { var at = Math.floor(Number(tr[0]) / 1000); if (at >= limit && at < noirFirst) noirFirst = at; });
+    var points = chartPoints(inUsd ? MARKETS[pro.base] : [pro.coin], inUsd), noirFirst = Infinity;
+    // NoirTrade's XMZ/USDT line belongs on the XMZ charts only
+    ((pro.base === "XMZ" && pro.noir && pro.noir.trades) || []).forEach(function (tr) { var at = Math.floor(Number(tr[0]) / 1000); if (at >= limit && at < noirFirst) noirFirst = at; });
     var first = Math.min(noirFirst, (points.filter(function (p) { return p.t >= limit; })[0] || { t: Infinity }).t);
     var tStart = isFinite(first) ? Math.max(limit, first - first % interval - interval) : limit;
     var shown = points.filter(function (p) { return p.t >= tStart; }), cds = candlesOf(shown, interval);
     var drawn = pro.kind === "auto" ? autoKind(shown, cds) : pro.kind;
-    var noirLine = (inUsd || isUsdt(pro.coin) || pro.usd[pro.coin] > 0) ? noirSteps(inUsd, interval, tStart, now) : [];
+    var noirLine = pro.base === "XMZ" && (inUsd || isUsdt(pro.coin) || pro.usd[pro.coin] > 0) ? noirSteps(inUsd, interval, tStart, now) : [];
     var items = drawn === "candles" ? cds.map(function (c) { return { lo: c.l, hi: c.h, v: c.v, t: c.t }; })
       : shown.map(function (p) { return { lo: p.p, hi: p.p, v: p.xmz, t: p.t - p.t % interval }; });
     var range = axisRange(items, noirLine.map(function (s) { return s.p; }));
@@ -344,7 +375,7 @@
     pro.vol.setData(bars);
     pro.vol.setMarkers(range ? range.off.map(function (i) {
       var above = i.hi > range.hi;
-      return { time: i.t, position: "aboveBar", shape: above ? "arrowUp" : "arrowDown", color: cssVar("--muted", "#9eb6bd"), text: price(above ? i.hi : i.lo) + " · " + fmt(i.v, 2) + " XMZ" };
+      return { time: i.t, position: "aboveBar", shape: above ? "arrowUp" : "arrowDown", color: cssVar("--muted", "#9eb6bd"), text: price(above ? i.hi : i.lo) + " · " + fmt(i.v, pro.base === "XMR" ? 4 : 2) + " " + pro.base };
     }) : []);
     if (drawn === "candles") {
       pro.candles.setData(cds.map(function (c) { return { time: c.t, open: c.o, high: c.h, low: c.l, close: c.c }; }));
@@ -369,13 +400,13 @@
     Array.prototype.forEach.call($("kind-group").children, function (x) { x.classList.toggle("on", x.getAttribute("data-kind") === drawn); });
     Array.prototype.forEach.call($("unit-group").children, function (x) { x.classList.toggle("on", (x.getAttribute("data-unit") === "USD") === inUsd); });
     $("unit-coin").textContent = coinName(pro.coin);
-    pro.sub = (inUsd ? "XMZ in USD · all pairs" : "XMZ / " + coinName(pro.coin)) + " · " + (drawn === "candles" ? "candles" : "one dot per swap") +
+    pro.sub = (inUsd ? pro.base + " in USD · all " + pro.base + " pairs" : pro.base + " / " + coinName(pro.coin)) + " · " + (drawn === "candles" ? "candles" : "one dot per swap") +
       (noirLine.length ? " · amber: NoirTrade" : "") + (range && range.off.length ? " · " + range.off.length + (range.off.length === 1 ? " tiny swap" : " tiny swaps") + " off the scale" : "");
     $("chart-sub").textContent = pro.sub;
     if (shown.length) empty.hidden = true;
     else {
       empty.hidden = false;
-      empty.textContent = (inUsd ? "No completed swaps in this time range yet." : "No completed XMZ/" + coinName(pro.coin) + " swaps in this time range yet.") +
+      empty.textContent = (inUsd ? "No completed swaps in this time range yet." : "No completed " + pro.base + "/" + coinName(pro.coin) + " swaps in this time range yet.") +
         (noirLine.length ? " The amber line is NoirTrade." : "");
     }
     pro.chart.timeScale().fitContent();
@@ -385,7 +416,7 @@
     var asks = [], bids = [];
     listings.forEach(function (o) {
       var l = o.listing;
-      if (!l || l.pair !== pro.coin + "/XMZ" || (UTXO[pro.coin] && l.network !== MAINNET[pro.coin])) return;
+      if (!l || l.pair !== key() || (UTXO[pro.coin] && l.network !== MAINNET[pro.coin])) return;
       var c = coinOf(l), row = { price: c / coins(l.xmz), amt: coins(l.xmz), total: c };
       if (!(row.price > 0)) return;
       (l.side === "sell-xmz" ? asks : bids).push(row);
@@ -399,12 +430,12 @@
   }
   function rowHTML(r, maxc, cls) {
     return '<div class="book-row ' + cls + '"><span class="bar" data-d="' + (r.cum / maxc * 100).toFixed(1) + '"></span>' +
-      '<span class="price">' + price(r.price) + '</span><span class="num">' + fmt(r.amt, 2) + '</span><span class="num">' + fmt(r.total, 6) + '</span></div>';
+      '<span class="price">' + price(r.price) + '</span><span class="num">' + fmt(r.amt, pro.base === "XMR" ? 4 : 2) + '</span><span class="num">' + fmt(r.total, 6) + '</span></div>';
   }
   function renderBook(listings) {
     var b = book(listings);
-    $("book-asks").innerHTML = b.asks.length ? b.asks.slice().reverse().map(function (r) { return rowHTML(r, b.maxc, "ask"); }).join("") : '<p class="book-empty">No offers to sell XMZ</p>';
-    $("book-bids").innerHTML = b.bids.length ? b.bids.map(function (r) { return rowHTML(r, b.maxc, "bid"); }).join("") : '<p class="book-empty">No offers to buy XMZ</p>';
+    $("book-asks").innerHTML = b.asks.length ? b.asks.slice().reverse().map(function (r) { return rowHTML(r, b.maxc, "ask"); }).join("") : '<p class="book-empty">No offers to sell ' + pro.base + '</p>';
+    $("book-bids").innerHTML = b.bids.length ? b.bids.map(function (r) { return rowHTML(r, b.maxc, "bid"); }).join("") : '<p class="book-empty">No offers to buy ' + pro.base + '</p>';
     Array.prototype.forEach.call(document.querySelectorAll("#view-pro .book-row .bar"), function (bar) { bar.style.width = bar.getAttribute("data-d") + "%"; });
     var mid = b.asks.length && b.bids.length ? (b.asks[0].price + b.bids[0].price) / 2 : null;
     $("book-mid").textContent = mid ? price(mid) : "—";
@@ -449,7 +480,7 @@
       var older = prints[i + 1], up = !older || p.px >= older.px, d = new Date(p.at * 1000), pp = function (x) { return ("0" + x).slice(-2); };
       var when = (now - p.at < 86400 ? "" : pp(d.getMonth() + 1) + "-" + pp(d.getDate()) + " ") + pp(d.getHours()) + ":" + pp(d.getMinutes());
       return '<a class="trade-row" href="' + esc(claimLink(p)) + '" rel="noopener" title="The claim on chain"><span class="price ' + (up ? "up" : "down") + '">' + price(p.px) +
-        '</span><span class="num">' + fmt(coins(p.xmz), 2) + '</span><span class="num">' + when + '</span></a>';
+        '</span><span class="num">' + fmt(coins(p.xmz), pro.base === "XMR" ? 4 : 2) + '</span><span class="num">' + when + '</span></a>';
     }).join("") : '<p class="book-empty">No completed swaps yet</p>';
     var last = prints[0], before = null, vol = 0;
     prints.forEach(function (p) { if (now - p.at <= 86400) vol += coins(p.xmz); else if (!before) before = p; });
@@ -457,7 +488,7 @@
     var c = $("pro-chg");
     if (last && before) { var ch = (last.px / before.px - 1) * 100; c.textContent = (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%"; c.className = ch >= 0 ? "up" : "down"; }
     else { c.textContent = "—"; c.className = ""; }
-    $("pro-vol").textContent = fmt(vol, 0) + " XMZ";
+    $("pro-vol").textContent = fmt(vol, pro.base === "XMR" ? 4 : 0) + " " + pro.base;
   }
 
   function noRelay(why) {
@@ -472,19 +503,20 @@
     if (++pro.loads % 10 === 0) loadPrices();
     var noir = fetch("/markets/xmz.php", { cache: "no-store" }).then(function (r) { return r.json(); }).catch(function () { return null; });
     // Every pair's swaps: the chart shows them all in USD
-    var prints = Promise.all(PAIRS.map(function (c) {
-      return fetch("/dex/relay.php?what=prints&pair=" + encodeURIComponent(c + "/XMZ"), { cache: "no-store" }).then(function (r) { return r.json(); }).catch(function () { return null; });
+    var list = MARKETS[pro.base];
+    var prints = Promise.all(list.map(function (c) {
+      return fetch("/dex/relay.php?what=prints&pair=" + encodeURIComponent(key(c)), { cache: "no-store" }).then(function (r) { return r.json(); }).catch(function () { return null; });
     }));
     Promise.all([get("listings"), prints, noir]).then(function (r) {
       if (gen !== pro.gen) return;
       if (r[2] && r[2].trades) pro.noir = r[2];
-      PAIRS.forEach(function (c, i) { if (r[1][i] && r[1][i].prints) pro.prints[c] = r[1][i].prints; });
+      list.forEach(function (c, i) { if (r[1][i] && r[1][i].prints) pro.prints[key(c)] = r[1][i].prints; });
       if (!r[0] || !r[0].relay) { noRelay("No relay is connected yet"); return; }
       $("pro-note").textContent = "Signed offers from the open relays";
       $("r-relay").textContent = r[0].relay;
       renderBook(r[0].listings || []);
       announce(r[0].listings || []);
-      renderTrades(pro.prints[pro.coin] || []);
+      renderTrades(pro.prints[key()] || []);
       renderChart();
     }).catch(function () { if (gen === pro.gen) noRelay("The relays could not be reached"); });
   }
@@ -498,12 +530,13 @@
   }
 
   function syncPair() {
-    $("pro-pair").innerHTML = pDot("XMZ") + '<span>XMZ / ' + pro.coin + '</span><span class="ccaret">▾</span>';
-    $("chart-sub").textContent = "XMZ / " + pro.coin + " · completed swaps";
+    $("pro-pair").innerHTML = pDot(pro.base) + '<span>' + pro.base + ' / ' + pro.coin + '</span><span class="ccaret">▾</span>';
+    $("chart-sub").textContent = pro.base + " / " + pro.coin + " · completed swaps";
+    var bh = $("book-amt-head"); if (bh) bh.textContent = "Amount · " + pro.base;
     $("unit-coin").textContent = coinName(pro.coin);
   }
   // The trade panel (dex-trade.js) follows the selected pair and the relays' offers
-  function announce(listings) { document.dispatchEvent(new CustomEvent("monzero-dex-book", { detail: { coin: pro.coin, listings: listings || [] } })); }
+  function announce(listings) { document.dispatchEvent(new CustomEvent("monzero-dex-book", { detail: { coin: pro.coin, base: pro.base, listings: listings || [] } })); }
   function show() { syncPair(); announce([]); load(); }
 
   function start() { stop(); if (!document.hidden && !$("view-pro").hidden) pro.timer = setInterval(load, 30000); }
@@ -514,12 +547,14 @@
   function openPairMenu() {
     if (menu) { closeMenu(); return; }
     menu = document.createElement("div"); menu.className = "coin-menu"; menu.setAttribute("role", "listbox");
-    PAIRS.forEach(function (c) {
-      var b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "option");
-      if (c === pro.coin) b.setAttribute("aria-selected", "true");
-      b.innerHTML = pDot(c) + "<span>XMZ / " + c + "</span><small>" + NAME[c] + "</small>";
-      b.addEventListener("click", function () { pro.coin = c; show(); closeMenu(); });
-      menu.appendChild(b);
+    ["XMZ", "XMR"].forEach(function (base) {
+      MARKETS[base].forEach(function (c) {
+        var b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "option");
+        if (c === pro.coin && base === pro.base) b.setAttribute("aria-selected", "true");
+        b.innerHTML = pDot(base) + pDot(c) + "<span>" + base + " / " + c + "</span><small>" + NAME[c] + (base === "XMR" ? " · desktop wallet" : "") + "</small>";
+        b.addEventListener("click", function () { pro.base = base; pro.coin = c; show(); closeMenu(); });
+        menu.appendChild(b);
+      });
     });
     var host = $("view-pro"); host.style.position = "relative";
     var pr = $("pro-pair").getBoundingClientRect(), hr = host.getBoundingClientRect();
@@ -542,10 +577,12 @@
   $("mode-simple").addEventListener("click", function () { setMode("simple"); if (history.replaceState) history.replaceState(null, "", location.pathname); });
   $("mode-pro").addEventListener("click", function () { setMode("pro"); if (history.replaceState) history.replaceState(null, "", "#pro"); });
   // Shareable deep link: /dex/#pro opens the market view.
-  // #pro opens the order book; #pro-ETH (or -BNB, -SOL, -USDT, -USDT-BSC) also picks the pair
+  // #pro opens the order book; #pro-ETH (or -BNB, -SOL, -USDT, -USDT-BSC) also picks the XMZ pair,
+  // #pro-XMR-BNB (or -XMR-SOL, -XMR-USDT, -XMR-USDT-BSC) a Monero pair
   function fromHash() {
-    var m = /^#pro(?:-([A-Z]{3,4}(?:-BSC)?))?$/.exec(location.hash);
-    if (m && m[1] && PAIRS.indexOf(m[1]) >= 0 && m[1] !== pro.coin) { pro.coin = m[1]; if (pro.rendered) show(); else syncPair(); }
+    var m = /^#pro(?:-(XMR-)?([A-Z]{3,4}(?:-BSC)?))?$/.exec(location.hash);
+    var base = m && m[1] ? "XMR" : "XMZ";
+    if (m && m[2] && MARKETS[base].indexOf(m[2]) >= 0 && (m[2] !== pro.coin || base !== pro.base)) { pro.base = base; pro.coin = m[2]; if (pro.rendered) show(); else syncPair(); }
     return m ? "pro" : "simple";
   }
   window.addEventListener("hashchange", function () { setMode(fromHash()); });
@@ -584,7 +621,7 @@
       var notice = document.querySelector(".dex-notice");
       el.classList.add("live");
       el.innerHTML = '<span class="dc-live">🟢 Monzero DEX is live</span>';
-      if (notice) notice.innerHTML = '<strong>Live.</strong> Trade XMZ for ETH, BNB and SOL from your own wallet: on this page with MetaMask or Phantom, with the Monzero wallet open to run the swap. Small limits per trade while the DEX is new. <a href="/dex/recovery/">How to recover your funds →</a>';
+      if (notice) notice.innerHTML = '<strong>Live.</strong> Trade XMZ for ETH, BNB, SOL and USDT from your own wallet: on this page with MetaMask or Phantom, with the Monzero wallet open to run the swap. <strong>Monero (XMR)</strong> trades against BNB, SOL and USDT in the desktop wallet (Linux and Windows, v1.3.8), and XMR/XMZ as two swaps. Small limits per trade while the DEX is new. <a href="/dex/recovery/">How to recover your funds →</a>';
     })
     .catch(function () { /* stays "Coming soon" */ });
 })();

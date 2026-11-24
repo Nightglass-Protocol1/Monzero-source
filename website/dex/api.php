@@ -39,6 +39,13 @@ $cfg = [
         ['pair' => 'XMZ/SOL',  'status' => 'live', 'fee' => '0.1%-0.5%'],
         ['pair' => 'XMZ/USDT', 'status' => 'live', 'fee' => '0'],
         ['pair' => 'XMZ/USDT-BSC', 'status' => 'live', 'fee' => '0'],
+        // Monero pairs: traded in the desktop wallet (Linux, Windows) since v1.3.8; XMZ/XMR is two swaps
+        ['pair' => 'XMR/BNB', 'status' => 'live', 'fee' => 'tbd'],
+        ['pair' => 'XMR/USDT-BSC', 'status' => 'live', 'fee' => 'tbd'],
+        ['pair' => 'XMR/SOL', 'status' => 'live', 'fee' => 'tbd'],
+        ['pair' => 'XMR/USDT', 'status' => 'live', 'fee' => 'tbd'],
+        ['pair' => 'XMR/ETH', 'status' => 'soon', 'fee' => 'tbd'],
+        ['pair' => 'XMZ/XMR', 'status' => 'live', 'fee' => 'tbd'],
     ],
 ];
 
