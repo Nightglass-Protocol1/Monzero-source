@@ -427,7 +427,7 @@
     function once() {
       return api("/v1/status").then(function (s) {
         st.status = s.ok ? s : st.status;
-        var m = s.ok && s.markets && s.markets[st.coin];
+        var m = s.ok && mkt(s);
         if (!m || !m.busy) return s;
         if (++tries > 60) throw new Error("The wallet is still busy. Try again in a moment.");
         return sleep(1500).then(once);
@@ -437,19 +437,21 @@
   }
 
   // ---- trading
-  // What a seller's trading wallet must hold ready: the amount plus 1% (at least 1 XMZ) for the fee
-  function xmzNeeded(atoms) { var extra = atoms / 100n; return atoms + (extra > 100000000000n ? extra : 100000000000n); }
+  // What a seller's trading wallet must hold ready: the amount plus 1% (at least 1 XMZ, or 0.0005 XMR) for the fee
+  function xmzNeeded(atoms) { var extra = atoms / 100n, least = xm() ? 500000000n : 100000000000n; return atoms + (extra > least ? extra : least); }
   function checks(owner, valueWei, xmzAtoms) {
     var s = st.status, lim = st.limits[st.coin];
     if (!s || !s.wallet.keysReady) return "Your trading keys are locked. Press Unlock here; your Monzero wallet asks for your trading password.";
     if (s.trade && s.trade.configured && !(s.trade.snapshot && s.trade.snapshot.done)) return "A trade is already running. It has to finish first.";
     if (chain().control && (!lim || !lim.open)) return "Trading " + st.coin + " is not open right now.";
-    if (lim && lim.open && (valueWei > lim.coin || xmzAtoms > lim.xmz))
-      return "Above the limit while the DEX is new: at most " + fromUnits(lim.coin, dec(), 6) + " " + st.coin + " and " + fromUnits(lim.xmz, 11, 2) + " XMZ per trade.";
+    // A Monero trade moves no XMZ: only the coin's limit applies
+    if (lim && lim.open && (valueWei > lim.coin || (!xm() && xmzAtoms > lim.xmz)))
+      return "Above the limit while the DEX is new: at most " + fromUnits(lim.coin, dec(), 6) + " " + st.coin + (xm() ? "" : " and " + fromUnits(lim.xmz, 11, 2) + " XMZ") + " per trade.";
     if (!owner) {
-      var unlocked = toUnits(String(s.wallet.unlocked || "0"), 11) || 0n, wanted = xmzNeeded(xmzAtoms);
-      if (unlocked < wanted) return "Your trading wallet needs " + fromUnits(wanted, 11, 2) + " XMZ unlocked (the amount plus a little for the network fee); it has " + fromUnits(unlocked, 11, 2) +
-        ". Press Add XMZ above, confirm the transfer in your Monzero wallet, and wait about 20 minutes for it to be ready.";
+      if (xm() && pw(s).state !== "ready") return "Your Monero trading wallet is still starting. Try again in a minute.";
+      var unlocked = toUnits(String(pw(s).unlocked || "0"), PL()) || 0n, wanted = xmzNeeded(xmzAtoms);
+      if (unlocked < wanted) return "Your " + (xm() ? "Monero " : "") + "trading wallet needs " + fromUnits(wanted, PL(), 4) + " " + TK() + " unlocked (the amount plus a little for the network fee); it has " + fromUnits(unlocked, PL(), 4) +
+        ". Press Add " + TK() + " above, " + (xm() ? "send it from Cake Wallet or your Monero wallet" : "confirm the transfer in your Monzero wallet") + ", and wait about 20 minutes for it to be ready.";
     }
     return "";
   }
@@ -472,6 +474,18 @@
   // USDT needs a wallet that pays its fees right (v1.3.3 / Android 1.1.10): older ones stall
   function canUsdt() { var f = st.status && st.status.features; return !!(f && f.indexOf && f.indexOf("usdt-v2") >= 0); }
   function canRenew() { var f = st.status && st.status.features; return !!(f && f.indexOf && f.indexOf("renew") >= 0); }
+  // A phone wallet that trades Monero pairs itself (Android, with Monero's wallet program): the page
+  // then trades X/XMR as it trades X/XMZ, with the wallet's Monero trading wallet for the XMR side
+  function canXmr() { var f = st.status && st.status.features; return !!(f && f.indexOf && f.indexOf("xmr") >= 0); }
+  function xm() { return st.base === "XMR"; }
+  // The private coin of this pair: its ticker, decimal places, one coin in atoms, the smallest part of a partial offer
+  function TK() { return xm() ? "XMR" : "XMZ"; }
+  function PL() { return xm() ? 12 : 11; }
+  function ONE() { return xm() ? 1000000000000n : 100000000000n; }
+  function MINP() { return xm() ? 1000000000n : 100000000000n; }
+  // This pair's market and the wallet holding its private coin, from a wallet status
+  function mkt(s) { return ((s && (xm() ? s.xmrMarkets : s.markets)) || {})[st.coin]; }
+  function pw(s) { return (s && (xm() ? s.xmrWallet : s.wallet)) || {}; }
   // How long a new offer stays open, in hours (0: not a valid choice)
   function lifeHours() {
     var max = canLong() ? 744 : 24, h;
@@ -483,12 +497,13 @@
   }
   function post() {
     if (st.busy) return;
-    var xmz = toUnits(st.form.xmz, 11), price = toUnits(st.form.price, dec());
-    if (!xmz || !price || xmz === 0n || price === 0n) return fail(new Error("Enter the XMZ amount and the price."));
+    var xmz = toUnits(st.form.xmz, PL()), price = toUnits(st.form.price, dec());
+    if (!xmz || !price || xmz === 0n || price === 0n) return fail(new Error("Enter the " + TK() + " amount and the price."));
     // Optional: the least one buyer or seller may take; empty means the offer is taken whole
-    var min = canPart() && String(st.form.min || "").trim() ? toUnits(st.form.min, 11) : null;
-    if (canPart() && String(st.form.min || "").trim() && (!min || min < 100000000000n || min > xmz)) return fail(new Error("The smallest part must be at least 1 XMZ and at most the whole offer."));
-    var value = xmz * price / 100000000000n, owner = st.side === "buy";
+    var min = canPart() && String(st.form.min || "").trim() ? toUnits(st.form.min, PL()) : null;
+    if (canPart() && String(st.form.min || "").trim() && (!min || min < MINP() || min > xmz))
+      return fail(new Error("The smallest part must be at least " + (xm() ? "0.001 XMR" : "1 XMZ") + " and at most the whole offer."));
+    var value = xmz * price / ONE(), owner = st.side === "buy";
     if (value === 0n) return fail(new Error("The total is too small."));
     var hours = lifeHours();
     if (!hours) return fail(new Error(canLong() ? "An offer stays open from 1 hour to 31 days." : "An offer stays open for at most a day."));
@@ -497,15 +512,17 @@
     st.busy = "post"; say("Preparing…");
     fundFor(owner, value).then(function () {
       say("Posting your offer…");
-      var offer = { chainId: chain().id, side: owner ? "buy-xmz" : "sell-xmz", coin: fromUnits(value, dec()), xmz: fromUnits(xmz, 11), hours: hours };
-      if (min) offer.minXmz = fromUnits(min, 11);
+      // "xmz" and "minXmz" are amounts of the pair's private coin; a Monero offer says so with base
+      var offer = { chainId: chain().id, side: owner ? "buy-xmz" : "sell-xmz", coin: fromUnits(value, dec()), xmz: fromUnits(xmz, PL()), hours: hours };
+      if (xm()) offer.base = "XMR";
+      if (min) offer.minXmz = fromUnits(min, PL());
       if (canRenew() && st.form.renew) offer.renew = true;
       return api("/v1/offer", offer);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.message || "The wallet could not post the offer. What you paid in stays in your trade account; you can send it back to " + own() + " below.");
       return untilIdle();
     }).then(function (s) {
-      var m = s.markets[st.coin];
+      var m = mkt(s);
       st.busy = "";
       if (m && m.state !== "ok" && m.error) return fail(new Error(m.error));
       say("Your offer is posted. " + dev("Keep the wallet open", "Keep the wallet's DEX link on") + ": when someone takes it, the wallet asks you to approve the trade.");
@@ -520,9 +537,9 @@
     // A partial offer: the amount typed next to it (empty: all of it)
     var typed = o.minXmz != null ? String(st.parts[id] || "").trim() : "";
     if (typed) {
-      var part = toUnits(typed, 11), pv = part ? partValue(o, part) : null;
-      if (pv == null) return fail(new Error("Take at least " + fromUnits(BigInt(o.minXmz), 11, 4) + " XMZ and at most " + fromUnits(xmz, 11, 4) +
-        " XMZ, leaving none or at least " + fromUnits(BigInt(o.minXmz), 11, 4) + " XMZ."));
+      var part = toUnits(typed, PL()), pv = part ? partValue(o, part) : null, u = " " + TK();
+      if (pv == null) return fail(new Error("Take at least " + fromUnits(BigInt(o.minXmz), PL(), 4) + u + " and at most " + fromUnits(xmz, PL(), 4) +
+        u + ", leaving none or at least " + fromUnits(BigInt(o.minXmz), PL(), 4) + u + "."));
       xmz = part; value = pv;
     }
     var why = checks(owner, value, xmz);
@@ -530,8 +547,8 @@
     st.busy = "take"; say("Preparing…");
     fundFor(owner, value).then(function () {
       say("Asking the wallet to take the offer…");
-      return api("/v1/refresh", { pair: st.coin + "/XMZ" });
-    }).then(untilIdle).then(function () { return api("/v1/take", typed ? { id: id, xmz: fromUnits(xmz, 11) } : { id: id }); }).then(function (r) {
+      return api("/v1/refresh", { pair: st.coin + "/" + TK() });
+    }).then(untilIdle).then(function () { return api("/v1/take", typed ? { id: id, xmz: fromUnits(xmz, PL()) } : { id: id }); }).then(function (r) {
       if (!r.ok) throw new Error(r.message || "The wallet could not take this offer. What you paid in stays in your trade account; you can send it back to " + own() + " below.");
       st.busy = "";
       say("Offer taken. Waiting for the other side to answer; then the wallet asks you to approve the trade.");
@@ -546,10 +563,12 @@
   // What "Add XMZ" suggests: enough for the amount typed in the sell form (plus the fee margin),
   // less what the trading wallet already holds
   function wantedXmz() {
-    var xmz = st.side === "sell" ? toUnits(st.form.xmz, 11) : null, w = st.status && st.status.wallet;
+    var xmz = st.side === "sell" ? toUnits(st.form.xmz, PL()) : null, w = st.status && pw(st.status);
     if (!xmz || !w) return {};
-    var have = toUnits(String(w.balance || "0"), 11) || 0n, need = xmzNeeded(xmz) - have + 100000000000n;   // one XMZ over, for the transfer fee and rounding
-    return need > 0n ? { xmz: fromUnits(need, 11, 2) } : {};
+    // One XMZ (0.0001 XMR) over, for the transfer fee and rounding
+    var have = toUnits(String(w.balance || "0"), PL()) || 0n, need = xmzNeeded(xmz) - have + (xm() ? 100000000n : 100000000000n);
+    if (need <= 0n) return {};
+    return xm() ? { xmr: fromUnits(need, 12, 6) } : { xmz: fromUnits(need, 11, 2) };
   }
   function cancel(folder) {
     if (st.busy) return;
@@ -644,8 +663,8 @@
     if (st.stageKey !== key) { st.stageKey = key; st.stageSince = Date.now(); }
     var mins = Math.floor((Date.now() - st.stageSince) / 60000);
     return '<ol class="tp-track">' + list.map(function (x, i) {
-      var cls = i < now ? "done" : i === now ? "now" : "next", text = esc(x.text.replace("%COIN%", st.coin)), more = "";
-      if (i === now && !t.awaitingApproval && x.wait) more = '<span class="tp-wait">' + esc(counted(s) || x.wait) + (mins >= 1 ? " · " + mins + " min so far" : "") + "</span>";
+      var cls = i < now ? "done" : i === now ? "now" : "next", text = esc(x.text.replace("%COIN%", st.coin).replace(/XMZ/g, TK())), more = "";
+      if (i === now && !t.awaitingApproval && x.wait) more = '<span class="tp-wait">' + esc(counted(s) || x.wait.replace(/XMZ/g, TK())) + (mins >= 1 ? " · " + mins + " min so far" : "") + "</span>";
       if (i === now && t.awaitingApproval) more = '<span class="tp-wait">waiting for you: look at your Monzero wallet</span>';
       return '<li class="' + cls + '"><span class="tp-dot" aria-hidden="true">' + (i < now ? "✓" : i === now ? "●" : "○") + "</span><span>" + text + more + "</span></li>";
     }).join("") + "</ol>";
@@ -653,11 +672,13 @@
   function tradeHTML(t) {
     var s = t.snapshot || {}, o = s.offer || {}, c = chain(), buying = s.role === "owner", h = "";
     if (st.note.indexOf("Offer taken") === 0) st.note = "";   // the trade itself is on screen now
-    var coinAmt = o.value ? fromUnits(BigInt(o.value), dec(), 8) + " " + st.coin : "", xmzAmt = o.xmzAmount != null ? fromUnits(BigInt(o.xmzAmount), 11, 4) + " XMZ" : "";
+    // The private side as the trade holds it: XMZ, or XMR on a Monero pair (its own decimals)
+    var priv = o.privateCoin === "XMR" ? "XMR" : "XMZ", pp = priv === "XMR" ? 12 : 11;
+    var coinAmt = o.value ? fromUnits(BigInt(o.value), dec(), 8) + " " + st.coin : "", xmzAmt = o.xmzAmount != null ? fromUnits(BigInt(o.xmzAmount), pp, 6) + " " + priv : "";
     h += '<p class="tp-terms">' + (buying ? "You pay <strong>" + esc(coinAmt) + "</strong> · you receive <strong>" + esc(xmzAmt) + "</strong>"
       : "You pay <strong>" + esc(xmzAmt) + "</strong> · you receive <strong>" + esc(coinAmt) + "</strong>") + "</p>";
     if (t.awaitingApproval) h += '<p class="tp-act">' + dev("Approve this trade in your Monzero wallet.", "Approve this trade in your Monzero wallet: tap its notification on this phone.") + ' The wallet shows the amounts it holds; check them there.</p>';
-    else h += '<p class="tp-stage">' + esc(STAGE[s.stage] || s.stage || "Starting…") + "</p>";
+    else h += '<p class="tp-stage">' + esc((STAGE[s.stage] || s.stage || "Starting…").replace(/XMZ/g, priv)) + "</p>";
     h += stepsHTML(t);
     if (t.startRefusal) h += '<p class="tp-err">' + esc(t.startRefusal) + "</p>";
     if (t.error) h += '<p class="tp-err">' + esc(t.error) + "</p>";
@@ -671,8 +692,11 @@
     if (s.done) {
       if (t.payout && t.payout.tx) h += '<p class="tp-note">' + esc(fromUnits(BigInt(t.payout.amountWei), dec(), 8)) + " " + st.coin + " went back to " + esc(short(t.payout.to)) + ".</p>";
       else if (t.payout && t.payout.sent === false) h += '<p class="tp-note">Nothing was left in the trade account to send back to ' + own() + ".</p>";
-      if (buying && s.stage === "Done(Swapped)") h += '<p class="tp-note">Your XMZ is in your trading wallet, ready for the next trade. ' +
-        '<button class="tp-link" type="button" data-act="xmz-return">Move it to my main balance</button></p>';
+      if (buying && s.stage === "Done(Swapped)") h += priv === "XMR"
+        ? '<p class="tp-note">Your XMR is in your Monero trading wallet, ready for the next trade. ' +
+          '<button class="tp-link" type="button" data-act="xmr-out">Send it to my Cake Wallet</button></p>'
+        : '<p class="tp-note">Your XMZ is in your trading wallet, ready for the next trade. ' +
+          '<button class="tp-link" type="button" data-act="xmz-return">Move it to my main balance</button></p>';
       h += '<button class="button secondary" type="button" data-act="dismiss">New trade</button>';
     } else if (!s.approved && (s.stage === "Start" || s.stage === "WaitingForEvmLock")) {
       // Nothing of yours is locked before you approve: the trade can simply be dropped
@@ -682,9 +706,9 @@
   }
   // XMZ that reached the trading wallet but is not usable yet (10 blocks after it arrives)
   function arrivingHTML(w) {
-    var total = toUnits(String(w.balance || "0"), 11) || 0n, ready = toUnits(String(w.unlocked || "0"), 11) || 0n;
+    var total = toUnits(String(w.balance || "0"), PL()) || 0n, ready = toUnits(String(w.unlocked || "0"), PL()) || 0n;
     if (total <= ready) return "";
-    return ' <span class="tp-arriving">+ ' + esc(fromUnits(total - ready, 11, 4)) + " XMZ arriving (ready in up to 40 minutes)</span>";
+    return ' <span class="tp-arriving">+ ' + esc(fromUnits(total - ready, PL(), 4)) + " " + TK() + " arriving (ready in up to 40 minutes)</span>";
   }
   // Things that need the user, or that just finished: say so in the tab title and, when the
   // browser allows it, in a notification, because the wallet and the page are different windows
@@ -710,25 +734,25 @@
     var me = (st.status.wallet.tradeAccount || "").toLowerCase(), want = st.side === "buy" ? "sell-xmz" : "buy-xmz", rows = [], hidden = 0;
     st.listings.forEach(function (x) {
       var l = x.listing;
-      if (!l || l.pair !== st.coin + "/XMZ" || Number(l.chainId) !== chain().id || l.side !== want || String(l.maker).toLowerCase() === me) return;
+      if (!l || l.pair !== st.coin + "/" + TK() || Number(l.chainId) !== chain().id || l.side !== want || String(l.maker).toLowerCase() === me) return;
       if (l.minXmz != null && !canPart()) { hidden++; return; }
       var v = BigInt(l.value), z = BigInt(l.xmz);
       if (z === 0n) return;
       // A minimum of all of it is a whole offer (how a whole offer open longer than a day is written)
       var min = l.minXmz != null ? BigInt(l.minXmz) : null;
-      rows.push({ id: l.id, value: v, xmz: z, price: v * 100000000000n / z, min: min != null && min < z ? min : null, ends: Number(l.expiresAt) });
+      rows.push({ id: l.id, value: v, xmz: z, price: v * ONE() / z, min: min != null && min < z ? min : null, ends: Number(l.expiresAt) });
     });
     rows.sort(function (a, b) { return st.side === "buy" ? (a.price < b.price ? -1 : 1) : (a.price > b.price ? -1 : 1); });
     var older = hidden ? '<p class="tp-note">' + hidden + (hidden === 1 ? " offer" : " offers") + " can be taken in parts; update your Monzero wallet to take " + (hidden === 1 ? "it" : "them") + ".</p>" : "";
     if (!rows.length) return '<p class="tp-note">No offers to take right now. Post your own below.</p>' + older;
     return '<ul class="tp-offers">' + rows.slice(0, 6).map(function (r) {
       // A partial offer: any amount from its smallest part, typed here (empty takes all of it)
-      var part = r.min == null ? "" : '<input class="tp-part" id="tp-part-' + esc(r.id) + '" data-id="' + esc(r.id) + '" inputmode="decimal" autocomplete="off" placeholder="all" aria-label="XMZ to ' +
+      var part = r.min == null ? "" : '<input class="tp-part" id="tp-part-' + esc(r.id) + '" data-id="' + esc(r.id) + '" inputmode="decimal" autocomplete="off" placeholder="all" aria-label="' + TK() + ' to ' +
         (st.side === "buy" ? "buy" : "sell") + '" value="' + esc(st.parts[r.id] || "") + '">';
       var left = r.ends - Date.now() / 1000, until = left > 2 * 86400 ? Math.floor(left / 86400) + " days left" : left > 0 ? (Math.round(left / 360) / 10) + " h left" : "";
-      return "<li><span><strong>" + esc(fromUnits(r.xmz, 11, 2)) + " XMZ</strong> for " + esc(fromUnits(r.value, dec(), 8)) + " " + st.coin +
+      return "<li><span><strong>" + esc(fromUnits(r.xmz, PL(), xm() ? 4 : 2)) + " " + TK() + "</strong> for " + esc(fromUnits(r.value, dec(), 8)) + " " + st.coin +
         (until ? '<small class="tp-min">' + esc(until) + "</small>" : "") +
-        (r.min == null ? "" : '<small class="tp-min">any part from ' + esc(fromUnits(r.min, 11, 2)) + " XMZ</small>") +
+        (r.min == null ? "" : '<small class="tp-min">any part from ' + esc(fromUnits(r.min, PL(), xm() ? 4 : 2)) + " " + TK() + "</small>") +
         '</span><span class="tp-take">' + part + '<button class="button primary" type="button" data-act="take" data-id="' + esc(r.id) + '">' + (st.side === "buy" ? "Buy" : "Sell") + "</button></span></li>";
     }).join("") + "</ul>" + older;
   }
@@ -749,12 +773,13 @@
   }
   function render() {
     var h = "", c = chain();
-    if (st.base === "XMR") {
-      // Monero pairs run in the desktop wallet (Linux and Windows, v1.3.8): it holds the XMR in its own
-      // Monero wallet; this page shows the offers and swaps only
-      h = '<p class="pro-order-lede">Trade XMR for ' + esc(st.coin === "USDT-BSC" ? "USDT (BNB Chain)" : st.coin === "USDT" ? "USDT (Solana)" : st.coin) +
+    if (xm() && (!PHONE || (st.link && st.status && !canXmr()))) {
+      // Monero pairs: in the desktop wallet (Linux and Windows, v1.3.8) they run in its Exchange; on a
+      // phone, the Monzero app trades them through this page once it has Monero's wallet program
+      h = PHONE ? '<p class="pro-order-lede">Your Monzero wallet app does not trade Monero pairs yet. Update it to the newest version (it adds a Monero trading wallet), then connect again.</p>' +
+        '<div class="swap-reveal-cta"><a class="button primary" href="/download/#android">Update the app</a></div>' : '<p class="pro-order-lede">Trade XMR for ' + esc(st.coin === "USDT-BSC" ? "USDT (BNB Chain)" : st.coin === "USDT" ? "USDT (Solana)" : st.coin) +
         ' in the <strong>Monzero wallet</strong> for Linux or Windows (v1.3.8 or later): open <em>Exchange</em> and pick the XMR pair. The wallet runs Monero\'s own wallet program for the XMR side; nobody holds your coins.</p>' +
-        '<p class="tp-note">Monero pairs are not traded from this page or the phone app yet. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
+        '<p class="tp-note">On a computer, Monero pairs are traded in the wallet itself; on a phone, from this page with the Monzero app. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="/swaps/">How swaps work</a></div>';
     } else if (!c) {
       h = '<p class="pro-order-lede">Pick ETH, BNB or SOL to trade from this page with MetaMask or Phantom.</p>' +
@@ -786,15 +811,18 @@
         ' in and receives what you are owed. The wallet will show a new code to accept.</p>' +
         '<div class="swap-reveal-cta"><button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + ">Connect " + own() + "</button></div>";
     } else if (!st.link || !st.status) {
-      h = '<p class="pro-order-lede">Trade ' + st.coin + ' for XMZ with <strong>' + own() + '</strong>. Your <strong>Monzero wallet</strong> ' + dev("on this computer", "app on this phone") + ' runs the swap and asks you to approve each trade; nobody holds your coins.</p>' +
+      h = '<p class="pro-order-lede">Trade ' + st.coin + ' for ' + TK() + ' with <strong>' + own() + '</strong>. Your <strong>Monzero wallet</strong> ' + dev("on this computer", "app on this phone") + ' runs the swap and asks you to approve each trade; nobody holds your coins.</p>' +
         '<ol class="tp-steps"><li>' + dev("Open your Monzero wallet on this computer.", "In the Monzero wallet app, open a wallet, choose \"Trade on the DEX\" in its menu and turn the DEX link on.") +
         "</li><li>" + dev("Connect here; the wallet shows a code to accept and asks for a trading password.", "Connect here; a notification from the wallet shows a code to accept, then asks for a trading password.") +
         "</li><li>Pick an offer. " + own() + " pays in, " + dev("the wallet asks you to approve.", "a notification from the wallet asks you to approve.") + "</li></ol>" +
         '<div class="swap-reveal-cta"><button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + ">" + (st.link ? "Reconnect" : "Connect " + own() + " and wallet") + '</button><a class="button secondary" href="/download/' + dev("", "#android") + '">Get the wallet</a></div>';
     } else {
-      var s = st.status, w = s.wallet, t = s.trade || {}, m = (s.markets || {})[st.coin] || {};
-      h += '<ul class="relay-facts"><li><span>Wallet</span><strong>connected · ' + esc(String(w.unlocked || "0")) + ' XMZ ready</strong>' + arrivingHTML(w) + '  <button class="tp-link" type="button" data-act="xmz-add">Add XMZ</button>' +
-        (Number(w.unlocked) > 0 ? ' · <button class="tp-link" type="button" data-act="xmz-return">Move back</button>' : "") +
+      var s = st.status, w = s.wallet, t = s.trade || {}, m = mkt(s) || {}, xw = pw(s);
+      // The wallet holding this pair's private coin: the XMZ trading wallet, or the Monero one (in and out through Cake Wallet)
+      h += '<ul class="relay-facts"><li><span>' + (xm() ? "Monero wallet" : "Wallet") + '</span><strong>connected · ' +
+        (xm() && xw.state !== "ready" ? "starting…" : esc(String(xw.unlocked || "0")) + " " + TK() + " ready") + "</strong>" + arrivingHTML(xw) +
+        (xm() ? '  <button class="tp-link" type="button" data-act="xmr-add">Add XMR</button>' + (Number(xw.unlocked) > 0 ? ' · <button class="tp-link" type="button" data-act="xmr-out">Send out</button>' : "")
+          : '  <button class="tp-link" type="button" data-act="xmz-add">Add XMZ</button>' + (Number(w.unlocked) > 0 ? ' · <button class="tp-link" type="button" data-act="xmz-return">Move back</button>' : "")) +
         (payIn() ? ' <span class="tp-acct">· trade account ' + esc(short(payIn())) + "</span>" : "") + "</li><li><span>" + own() + "</span><strong>" + esc(short(sol() ? s.solAccount : s.account)) +
         "</strong></li><li><span>Network</span><strong>" + esc(c.name) + "</strong></li></ul>";
       if (!sol() && st.account && s.account && st.account.toLowerCase() !== s.account.toLowerCase())
@@ -804,29 +832,29 @@
         : "One more step: your Monzero wallet asks you to choose a trading password.") + '</p>' +
         (w.keysBusy ? "" : '<button class="button primary" type="button" data-act="unlock">' + (w.keysExist ? "Unlock in the wallet" : "Set it up in the wallet") + "</button>");
       else if (live) h += tradeHTML(t);
-      else if ((tok() || evmTok()) && (!(s.markets || {})[st.coin] || !canUsdt())) h += '<p class="tp-note">Trading USDT needs the newest Monzero wallet (Linux v1.3.3 or Android 1.1.10). <a href="/download/">Download it</a>, then connect again.</p>';
+      else if ((tok() || evmTok()) && (!mkt(s) || !canUsdt())) h += '<p class="tp-note">Trading USDT needs the newest Monzero wallet (Linux v1.3.3 or Android 1.1.10). <a href="/download/">Download it</a>, then connect again.</p>';
       else {
         var lim = st.limits[st.coin];
-        h += '<div class="tp-side" role="group"><button type="button" data-act="side" data-side="buy" class="' + (st.side === "buy" ? "on" : "") + '">Buy XMZ</button>' +
-          '<button type="button" data-act="side" data-side="sell" class="' + (st.side === "sell" ? "on" : "") + '">Sell XMZ</button></div>';
+        h += '<div class="tp-side" role="group"><button type="button" data-act="side" data-side="buy" class="' + (st.side === "buy" ? "on" : "") + '">Buy ' + TK() + '</button>' +
+          '<button type="button" data-act="side" data-side="sell" class="' + (st.side === "sell" ? "on" : "") + '">Sell ' + TK() + '</button></div>';
         h += "<h3>Take an offer</h3>" + offersHTML();
-        h += "<h3>Or post your own</h3>" + '<div class="tp-form"><label>XMZ<input id="tp-xmz" inputmode="decimal" autocomplete="off" value="' + esc(st.form.xmz) + '"></label>' +
-          "<label>Price (" + st.coin + ' per XMZ)<input id="tp-price" inputmode="decimal" autocomplete="off" value="' + esc(st.form.price) + '"></label>' +
-          (canPart() ? '<label>Smallest part (XMZ, optional)<input id="tp-min" inputmode="decimal" autocomplete="off" placeholder="whole offer only" value="' + esc(st.form.min) + '"></label></div>' +
+        h += "<h3>Or post your own</h3>" + '<div class="tp-form"><label>' + TK() + '<input id="tp-xmz" inputmode="decimal" autocomplete="off" value="' + esc(st.form.xmz) + '"></label>' +
+          "<label>Price (" + st.coin + " per " + TK() + ')<input id="tp-price" inputmode="decimal" autocomplete="off" value="' + esc(st.form.price) + '"></label>' +
+          (canPart() ? '<label>Smallest part (' + TK() + ', optional)<input id="tp-min" inputmode="decimal" autocomplete="off" placeholder="whole offer only" value="' + esc(st.form.min) + '"></label></div>' +
           '<p class="tp-note">With a smallest part, others can take any amount from it up to the whole offer; what is left stays on offer at your price.</p>' : "</div>") +
           lifeHTML() +
-          '<p class="tp-note" id="tp-total"></p><button class="button secondary" type="button" data-act="post"' + (st.busy ? " disabled" : "") + ">" + (st.side === "buy" ? "Post offer to buy XMZ" : "Post offer to sell XMZ") + "</button>";
-        if (lim && lim.open) h += '<p class="tp-note">While the DEX is new: at most ' + esc(fromUnits(lim.coin, dec(), 6)) + " " + st.coin + " and " + esc(fromUnits(lim.xmz, 11, 0)) + " XMZ per trade.</p>";
+          '<p class="tp-note" id="tp-total"></p><button class="button secondary" type="button" data-act="post"' + (st.busy ? " disabled" : "") + ">" + (st.side === "buy" ? "Post offer to buy " : "Post offer to sell ") + TK() + "</button>";
+        if (lim && lim.open) h += '<p class="tp-note">While the DEX is new: at most ' + esc(fromUnits(lim.coin, dec(), 6)) + " " + st.coin + (xm() ? "" : " and " + esc(fromUnits(lim.xmz, 11, 0)) + " XMZ") + " per trade.</p>";
         // Our own offers only: a take of someone else's offer is listed apart (it cannot be cancelled
         // like an offer, and it must not hide the button that sends unused coin back)
         var open = (m.mine || []).filter(function (x) { return x.state === "open" && x.kind !== "take"; });
         var waiting = (m.mine || []).filter(function (x) { return x.state === "open" && x.kind === "take"; });
         if (waiting.length) h += "<h3>Waiting for the maker</h3>" + '<ul class="tp-offers">' + waiting.map(function (x) {
-          return "<li><span>" + (x.side === "buy-xmz" ? "Sell " : "Buy ") + "<strong>" + esc(x.xmz) + " XMZ</strong> for " + esc(x.coin) + " " + st.coin + "</span>" +
+          return "<li><span>" + (x.side === "buy-xmz" ? "Sell " : "Buy ") + "<strong>" + esc(x.xmz) + " " + TK() + "</strong> for " + esc(x.coin) + " " + st.coin + "</span>" +
             '<button class="button secondary" type="button" data-act="stop-waiting" data-folder="' + esc(x.folder) + '" data-expires="' + esc(String(x.expiresAt || "")) + '">Stop waiting</button></li>';
         }).join("") + "</ul>";
         if (open.length) h += "<h3>Your open offers</h3>" + '<ul class="tp-offers">' + open.map(function (x) {
-          return "<li><span>" + (x.side === "buy-xmz" ? "Buy " : "Sell ") + "<strong>" + esc(x.xmz) + " XMZ</strong> for " + esc(x.coin) + " " + st.coin +
+          return "<li><span>" + (x.side === "buy-xmz" ? "Buy " : "Sell ") + "<strong>" + esc(x.xmz) + " " + TK() + "</strong> for " + esc(x.coin) + " " + st.coin +
             (x.renew ? " · renews itself" : "") + "</span>" +
             (canRenew() ? '<button class="button secondary" type="button" data-act="renew" data-on="' + (x.renew ? "0" : "1") + '" data-folder="' + esc(x.folder) + '">' + (x.renew ? "Stop renewing" : "Keep open") + "</button>" : "") +
             '<button class="button secondary" type="button" data-act="cancel" data-folder="' + esc(x.folder) + '">Cancel</button></li>';
@@ -848,8 +876,8 @@
   function total() {
     var el = document.getElementById("tp-total");
     if (!el) return;
-    var xmz = toUnits(st.form.xmz, 11), price = toUnits(st.form.price, dec());
-    el.textContent = xmz && price ? (st.side === "buy" ? "You pay " : "You receive ") + fromUnits(xmz * price / 100000000000n, dec(), 8) + " " + st.coin : "";
+    var xmz = toUnits(st.form.xmz, PL()), price = toUnits(st.form.price, dec());
+    el.textContent = xmz && price ? (st.side === "buy" ? "You pay " : "You receive ") + fromUnits(xmz * price / ONE(), dec(), 8) + " " + st.coin : "";
   }
 
   box.addEventListener("click", function (e) {
@@ -882,6 +910,11 @@
       "Tap the Monzero notification on this phone: it opens your wallet's Send screen with your trading wallet filled in. Pick the wallet to pay from, enter the amount and confirm there.") +
       " New XMZ is ready to trade after about 20 minutes.");
     else if (act === "xmz-return") ask("/v1/xmz-return", {}, LOOK + ": confirm there to move your trading XMZ back to your main balance.");
+    // Monero: the wallet shows its Monero trading address and opens Cake Wallet (or any Monero wallet) with it
+    // filled in; sending out goes to an address typed in the wallet, never one from this page
+    else if (act === "xmr-add") ask("/v1/xmr-add", wantedXmz(), "Tap the Monzero notification on this phone: it shows your Monero trading address and opens Cake Wallet with the address" +
+      (wantedXmz().xmr ? " and " + wantedXmz().xmr + " XMR" : "") + " filled in. Confirm the payment in Cake Wallet. New XMR is ready to trade after about 20 minutes.");
+    else if (act === "xmr-out") ask("/v1/xmr-out", {}, "Tap the Monzero notification on this phone: enter your Cake Wallet (or other Monero) address there to send your XMR to it.");
     else if (act === "dismiss") { st.dismissed = st.status.trade.tradeId; st.note = ""; render(); }
   });
   box.addEventListener("input", function (e) {
