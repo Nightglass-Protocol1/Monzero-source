@@ -3,8 +3,9 @@
    swaps run in the Monzero app. */
 (function () {
   "use strict";
-  // Indicative USD anchors purely to compute a plausible receive amount. XMZ uses the DEX's
-  // opening rate (not a market price); the other coins are replaced by live prices when the
+  // Indicative USD anchors purely to compute a plausible receive amount. XMZ follows its market on
+  // NoirTrade (/markets/xmz.php, as the liquidity bot's offers do since 25 Nov 2026; the old $0.01
+  // opening quote only until that answers); the other coins are replaced by live prices when the
   // markets feed answers.
   var COINS = {
     XMZ: { name: "Monzero", usd: 0.01, dp: 4 },
@@ -153,6 +154,10 @@
     fetch("/markets/api.php?only=coins", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       (d.coins || []).forEach(function (c) { if (c && COINS[c.symbol] && c.symbol !== "XMZ" && c.usd > 0) COINS[c.symbol].usd = c.usd; });
       recalc();
+    }).catch(function () {});
+    fetch("/markets/xmz.php", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
+      var px = d && !d.stale ? Number(d.ask || d.last) : 0;
+      if (px > 0) { COINS.XMZ.usd = px; recalc(); }
     }).catch(function () {});
     fetch("/dex/api.php", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       (d.pairs || []).forEach(function (p) {
