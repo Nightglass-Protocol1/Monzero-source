@@ -793,17 +793,60 @@ async fn a_cancel_reaches_the_peer_relays_and_the_offer_never_comes_back_there()
 }
 
 #[tokio::test]
-async fn a_cancel_before_its_offer_is_answered_as_before_and_remembered() {
+async fn a_cancel_before_its_offer_is_remembered_only_from_a_peer_relay() {
     let r = relay();
     let maker = PrivateKeySigner::random();
     fund(&r, maker.address(), 1);
-    // The offer has not been copied here yet when the maker's app cancels it on every relay
+    // From an app, for an offer not known here: answered as before, and nothing is kept (anyone
+    // can sign cancels for offers that never were; they would use up the room for real ones)
     assert_eq!(r.cancel(&cancel_of(&maker, 1), NOW), Err(RelayError::NotFound), "the app reads this as: not listed there");
+    assert_eq!(r.cancel_direct(&cancel_of(&maker, 1), NOW), Err(RelayError::NotFound));
+    assert!(r.cancels().is_empty());
+    // From the peer relay that had the offer (the maker cancelled it there too): kept, and the
+    // offer is refused when another relay still hands it over
+    assert_eq!(r.cancel_from_peer(&cancel_of(&maker, 1), NOW), Ok(true));
     let mut reads = 10;
     assert_eq!(r.post_from_peer(with_mailbox(&maker, 1, 0x11), None, NOW + 30, &mut reads).await, Err(RelayError::Closed));
     // Forgotten once the offer could no longer be open anywhere
     r.prune(NOW + monzero_dex_evm::listing::MAX_LIFETIME_V2 + 1);
     assert!(r.cancels().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_for_an_offer_already_closed_here_takes_no_room() {
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    r.post(with_mailbox(&maker, 1, 0x11), NOW).await.unwrap();
+    r.cancel(&cancel_of(&maker, 1), NOW + 10).unwrap();
+    assert_eq!(r.cancels().len(), 1);
+    // The same cancel again, signed anew by the app (every wallet cancels a taken offer on every
+    // relay, again and again) or handed over by a peer: nothing more is held
+    let again = Cancel { schema: CANCEL_SCHEMA.into(), id: B256::repeat_byte(1), maker: maker.address(), at: NOW + 99 }.sign(&maker);
+    assert_eq!(r.cancel(&again, NOW + 99), Err(RelayError::NotFound));
+    assert_eq!(r.cancel_from_peer(&again, NOW + 99), Ok(false));
+    assert_eq!(r.cancels().len(), 1);
+}
+
+#[tokio::test]
+async fn an_offer_copied_from_a_peer_is_dated_by_the_peer_not_by_its_arrival() {
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    let mut reads = 10;
+    assert_eq!(r.post_from_peer(with_mailbox(&maker, 1, 0x11), None, NOW, &mut reads).await, Ok(true));
+    let id = B256::repeat_byte(1);
+    assert!(!r.listings_board(None, true, true, NOW).last_seen.contains_key(&id), "arriving is no sign of its maker");
+    // The peer saw the maker 25 minutes ago: five minutes are left here, not a new half hour
+    r.seen_on_peer(id, NOW - 1500, NOW);
+    assert_eq!(r.listings(None, true, NOW + 299).len(), 1);
+    assert!(r.listings(None, true, NOW + 300).is_empty());
+    // One the sync never dated (it failed half way) gets its period at the next upkeep
+    let other = relay();
+    fund(&other, maker.address(), 1);
+    assert_eq!(other.post_from_peer(with_mailbox(&maker, 1, 0x11), None, NOW, &mut reads).await, Ok(true));
+    other.prune(NOW + 60);
+    assert_eq!(other.listings_board(None, true, true, NOW + 60).last_seen[&id], NOW + 60);
 }
 
 #[tokio::test]

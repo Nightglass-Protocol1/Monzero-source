@@ -224,7 +224,11 @@ struct Cancels {
 }
 
 /// Copies offers and trades from one peer relay, checking each again (signatures; claims on chain)
-async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str, mut reads: usize) -> Result<(usize, usize), String> {
+/// `configured`: a peer from this relay's own settings. Only such a peer's word counts for when a
+/// maker was last seen: an announced (mesh) relay could keep any left offer listed everywhere, by
+/// intent or just by running the software from before v1.3.13. What a mesh relay hands over gets
+/// one period from its arrival, like an offer posted here.
+async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str, mut reads: usize, configured: bool) -> Result<(usize, usize), String> {
     let base = peer.trim_end_matches('/');
     let now = now();
     let mut offers = 0;
@@ -243,21 +247,33 @@ async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str, mut reads: usiz
     let listed = listed.listings;
     for signed in listed.into_iter().take(2000).filter_map(|v| serde_json::from_value::<SignedListing>(v).ok()) {
         let account = accounts.get(&signed.listing.id).cloned();
-        if relay.listing(signed.listing.id).is_none() && relay.post_from_peer(signed, account, now, &mut reads).await == Ok(true) {
+        let id = signed.listing.id;
+        if relay.listing(id).is_none() && relay.post_from_peer(signed, account, now, &mut reads).await == Ok(true) {
             offers += 1;
+            if !configured {
+                relay.seen_on_peer(id, now, now);
+            }
         }
     }
     // After the import, so that an offer taken in just now is covered too
-    seen_there.seen(relay, now);
+    if configured {
+        seen_there.seen(relay, now);
+    }
     // Direct offers: a peer from before them has none (the request fails quietly)
     if let Ok(d) = fetch::<Listings>(client, &format!("{base}/v1/direct/listings")).await {
         let seen_there = Listings { listings: d.listings.clone(), last_seen: d.last_seen.clone(), stale_after_secs: d.stale_after_secs };
         for signed in d.listings.into_iter().take(2000).filter_map(|v| serde_json::from_value::<monzero_dex_evm::direct_listing::SignedDirectListing>(v).ok()) {
-            if relay.direct_listing(signed.listing.id).is_none() && relay.post_direct_from_peer(signed, now, &mut reads).await == Ok(true) {
+            let id = signed.listing.id;
+            if relay.direct_listing(id).is_none() && relay.post_direct_from_peer(signed, now, &mut reads).await == Ok(true) {
                 offers += 1;
+                if !configured {
+                    relay.seen_on_peer(id, now, now);
+                }
             }
         }
-        seen_there.seen(relay, now);
+        if configured {
+            seen_there.seen(relay, now);
+        }
     }
     if !relay.utxo_networks().is_empty() {
         if let Ok(b) = fetch::<UtxoListings>(client, &format!("{base}/v1/utxo/listings")).await {
@@ -407,7 +423,7 @@ async fn main() {
             loop {
                 tick.tick().await;
                 for peer in &peers {
-                    match sync(&relay, &client, peer, PEER_READS).await {
+                    match sync(&relay, &client, peer, PEER_READS, true).await {
                         Ok((0, 0)) => {}
                         Ok((o, t)) => eprintln!("{peer}: {o} new offers, {t} new trades"),
                         Err(e) => eprintln!("{peer}: {e}"),
@@ -419,7 +435,7 @@ async fn main() {
                     let listed = mesh.listed(now());
                     let per_round = listed.len().div_ceil(10).max(1);
                     for r in listed.iter().skip(round % 10 * per_round).take(per_round) {
-                        match sync(&relay, &client, &r.url, MESH_READS).await {
+                        match sync(&relay, &client, &r.url, MESH_READS, false).await {
                             Ok((0, 0)) => {}
                             Ok((o, t)) => eprintln!("mesh {}: {o} new offers, {t} new trades", r.url),
                             Err(e) => eprintln!("mesh {}: {e}", r.url),

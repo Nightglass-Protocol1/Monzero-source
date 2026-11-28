@@ -520,7 +520,20 @@ impl<C: ChainView> Relay<C> {
             self.keep_cancel(signed, until, false);
             return Ok(true);
         }
-        Ok(!held && self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true))
+        // Closed here already (taken, cancelled before, run out): it cannot come back, nothing to keep
+        if held || self.closed_here(signed.cancel.id) {
+            return Ok(false);
+        }
+        Ok(self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true))
+    }
+
+    fn closed_here(&self, id: B256) -> bool {
+        let s = self.state();
+        if s.closed.contains_key(&id) || s.archive.contains_key(&id) {
+            return true;
+        }
+        drop(s);
+        self.direct_book().closed.contains_key(&id)
     }
 
     pub fn with_direct_mainnet(mut self, on: bool) -> Self {
@@ -559,6 +572,7 @@ impl<C: ChainView> Relay<C> {
     }
 
     async fn post_direct_inner(&self, signed: SignedDirectListing, now: u64, reads: Option<&mut usize>) -> Result<bool, RelayError> {
+        let from_peer = reads.is_some();
         signed.verify(&self.direct_rules(), now)?;
         let l = &signed.listing;
         let gives = self.chain(l.gives.chain_id)?;
@@ -601,7 +615,11 @@ impl<C: ChainView> Relay<C> {
         let id = l.id;
         book.active.insert(id, signed);
         drop(book);
-        self.seen().insert(id, now);
+        // New here from its maker: a full period to read its mailbox. Copied from another relay:
+        // the sync says when that relay saw the maker (`seen_on_peer`).
+        if !from_peer {
+            self.seen().insert(id, now);
+        }
         Ok(true)
     }
 
@@ -623,11 +641,11 @@ impl<C: ChainView> Relay<C> {
                 self.keep_cancel(signed, until, false);
                 Ok(())
             }
-            None => {
-                // Not open here: kept, so the offer is refused if a peer relay still hands it over
-                self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true);
-                Err(RelayError::NotFound)
-            }
+            // Not open here. Nothing is kept for it: anyone can sign cancels for offers that never
+            // existed (and every wallet cancels a taken offer on every relay), which would fill the
+            // room held for cancels that arrive before their offer. Those come from the peer
+            // relay that has the offer (`cancel_from_peer`): the maker cancels there too.
+            None => Err(RelayError::NotFound),
         }
     }
 
@@ -706,6 +724,7 @@ impl<C: ChainView> Relay<C> {
     }
 
     async fn post_inner(&self, signed: SignedListing, account: Option<SignedSolAccount>, now: u64, reads: Option<&mut usize>) -> Result<bool, RelayError> {
+        let from_peer = reads.is_some();
         signed.verify(&self.rules, now)?;
         let l = &signed.listing;
         let chain = self.chain(l.chain_id)?;
@@ -774,8 +793,11 @@ impl<C: ChainView> Relay<C> {
         let id = l.id;
         s.active.insert(id, signed);
         drop(s);
-        // New here: its maker gets a full period to read its mailbox
-        self.seen().insert(id, now);
+        // New here from its maker: a full period to read its mailbox. Copied from another relay:
+        // the sync says when that relay saw the maker (`seen_on_peer`).
+        if !from_peer {
+            self.seen().insert(id, now);
+        }
         Ok(true)
     }
 
@@ -798,11 +820,11 @@ impl<C: ChainView> Relay<C> {
                 self.keep_cancel(signed, until, false);
                 Ok(())
             }
-            None => {
-                // Not open here: kept, so the offer is refused if a peer relay still hands it over
-                self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true);
-                Err(RelayError::NotFound)
-            }
+            // Not open here. Nothing is kept for it: anyone can sign cancels for offers that never
+            // existed (and every wallet cancels a taken offer on every relay), which would fill the
+            // room held for cancels that arrive before their offer. Those come from the peer
+            // relay that has the offer (`cancel_from_peer`): the maker cancels there too.
+            None => Err(RelayError::NotFound),
         }
     }
 
