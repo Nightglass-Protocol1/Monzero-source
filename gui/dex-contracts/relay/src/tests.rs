@@ -12,10 +12,13 @@ struct Mock {
     claims: Mutex<HashMap<TxId, ClaimLookup>>,
     sol: bool,
     sol_balances: Mutex<HashMap<B256, U256>>,
+    /// How often a balance was read from the chain
+    reads: Mutex<usize>,
 }
 
 impl ChainView for Mock {
     async fn balance(&self, a: Address) -> Result<U256, String> {
+        *self.reads.lock().unwrap() += 1;
         Ok(self.balances.lock().unwrap().get(&a).copied().unwrap_or_default())
     }
     async fn claim(&self, tx: &TxId) -> Result<ClaimLookup, String> {
@@ -530,6 +533,35 @@ mod direct {
     }
 
     #[tokio::test]
+    async fn a_direct_offer_goes_stale_and_its_cancel_reaches_peers_like_any_other() {
+        let (a, b) = (relay(false), relay(false));
+        let m = maker();
+        let mut l = offer(&m, 1, (BSCT, 0xb1, 3 * ETH), (SEP, 0xa1, ETH)).listing;
+        l.expires_at = NOW + 30 * 24 * 3600;
+        let o = l.sign(&m);
+        for r in [&a, &b] {
+            r.chains[&BSCT].balances.lock().unwrap().insert(m.address(), U256::from(3 * ETH));
+            assert_eq!(r.post_direct(o.clone(), NOW).await, Ok(true));
+        }
+        assert_eq!(a.direct_listings(None, NOW + STALE_SECS - 1).len(), 1);
+        assert!(a.direct_listings(None, NOW + STALE_SECS).is_empty(), "its maker never read the mailbox");
+        assert_eq!(a.direct_board(None, true, NOW + STALE_SECS).stale, [o.listing.id]);
+        a.polled(B256::repeat_byte(0x5a), NOW + STALE_SECS);
+        assert_eq!(a.direct_listings(None, NOW + STALE_SECS).len(), 1);
+        // Cancelled on a: b closes it when it reads a's signed cancels
+        let good = Cancel { schema: CANCEL_SCHEMA.into(), id: o.listing.id, maker: m.address(), at: NOW }.sign(&m);
+        a.cancel_direct(&good, NOW + 60).unwrap();
+        assert_eq!(b.cancel_from_peer(&a.cancels()[0], NOW + 90), Ok(true));
+        assert!(b.direct_listings(None, NOW + 90).is_empty());
+        let mut reads = 5;
+        assert_eq!(b.post_direct_from_peer(o.clone(), NOW + 90, &mut reads).await, Err(RelayError::Closed));
+        // Closed for as long as the offer could be posted again, not just a week
+        let later = NOW + ARCHIVE_SECS + 3600;
+        a.prune(later);
+        assert_eq!(a.post_direct(o, later).await, Err(RelayError::Closed));
+    }
+
+    #[tokio::test]
     async fn real_coins_only_when_switched_on_and_tampered_offers_never() {
         let m = maker();
         let main = offer(&m, 2, (56, 0xb2, ETH), (1, 0xa2, ETH));
@@ -589,4 +621,263 @@ async fn a_token_offer_that_buys_is_backed_by_gas() {
     r.chains[&bsc].balances.lock().unwrap().insert(a.address(), U256::from(ETH / 1000));
     assert_eq!(r.post(usdt(1, "USDT-BSC/XMR", twenty_two), NOW).await, Ok(true), "0.001 BNB of gas backs a 22 USDT offer");
     assert_eq!(r.post(usdt(2, "BNB/XMR", U256::from(ETH / 20)), NOW).await, Err(RelayError::Unfunded), "a BNB offer still needs the BNB");
+}
+
+// ---- makers that left, cancels between relays, gas per offer, offers from peers
+
+fn with_mailbox(maker: &PrivateKeySigner, id: u8, mailbox: u8) -> SignedListing {
+    let mut l = offer(maker, id, Side::SellXmz, ETH / 100, 10_000).listing;
+    l.schema = monzero_dex_evm::listing::PARTIAL_SCHEMA.into();
+    l.min_xmz = Some(l.xmz);
+    l.expires_at = NOW + 30 * 24 * 3600;
+    l.mailbox = B256::repeat_byte(mailbox);
+    l.sign(maker)
+}
+
+fn cancel_of(maker: &PrivateKeySigner, id: u8) -> SignedCancel {
+    Cancel { schema: CANCEL_SCHEMA.into(), id: B256::repeat_byte(id), maker: maker.address(), at: NOW }.sign(maker)
+}
+
+#[tokio::test]
+async fn an_offer_whose_maker_stopped_reading_its_mailbox_is_left_out_until_it_reads_again() {
+    let r = relay();
+    let (here, gone) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    fund(&r, here.address(), 1);
+    fund(&r, gone.address(), 1);
+    r.post(with_mailbox(&here, 1, 0x11), NOW).await.unwrap();
+    r.post(with_mailbox(&gone, 2, 0x22), NOW).await.unwrap();
+    let ids = |at: u64| -> Vec<B256> { r.listings(None, true, at).iter().map(|o| o.listing.id).collect() };
+    assert_eq!(ids(NOW + STALE_SECS - 1).len(), 2, "a new offer's maker has the whole period for its first read");
+    // One maker's app keeps reading its mailbox (every 20 seconds or so); the other went away
+    let mut t = NOW;
+    while t < NOW + 3 * STALE_SECS {
+        t += 240;
+        r.polled(B256::repeat_byte(0x11), t);
+    }
+    assert_eq!(ids(t), [B256::repeat_byte(1)], "the offer nobody answers for is not shown");
+    assert!(r.listing(B256::repeat_byte(2)).is_some(), "it is still held");
+    assert_eq!(r.post(with_mailbox(&gone, 2, 0x22), t).await, Ok(false), "and is not taken in as new again");
+    // Asked for, it is listed and named
+    let all = r.listings_board(None, true, true, t);
+    assert_eq!(all.listings.len(), 2);
+    assert_eq!(all.stale, [B256::repeat_byte(2)]);
+    assert_eq!(all.last_seen[&B256::repeat_byte(2)], NOW);
+    assert_eq!(all.last_seen[&B256::repeat_byte(1)], t);
+    // A read of somebody else's mailbox, or a letter left for the maker, is no sign of it
+    r.polled(B256::repeat_byte(0x99), t);
+    r.post_mail(B256::repeat_byte(0x22), Bytes::from(vec![7; 100]), t).unwrap();
+    assert_eq!(ids(t).len(), 1);
+    // The maker is back: its next read shows the offer again, nothing has to be posted again
+    r.polled(B256::repeat_byte(0x22), t + 5);
+    assert_eq!(ids(t + 5).len(), 2);
+    // Upkeep neither revives a stale offer nor counts out a live one
+    r.polled(B256::repeat_byte(0x11), t + STALE_SECS);
+    r.prune(t + STALE_SECS);
+    assert_eq!(ids(t + STALE_SECS + 5), [B256::repeat_byte(1)]);
+}
+
+#[tokio::test]
+async fn after_a_restart_every_maker_has_a_full_period_again() {
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    r.post(with_mailbox(&maker, 1, 0x11), NOW).await.unwrap();
+    // The relay was down for a day; the maker could not read its mailbox meanwhile
+    let later = NOW + 24 * 3600;
+    let back = relay();
+    back.restore(serde_json::from_slice(&serde_json::to_vec(&r.snapshot()).unwrap()).unwrap());
+    assert_eq!(back.listings(None, true, later).len(), 1, "shown before the first upkeep");
+    back.prune(later);
+    assert_eq!(back.listings(None, true, later + STALE_SECS - 1).len(), 1, "and for a whole period after it");
+    assert!(back.listings(None, true, later + STALE_SECS).is_empty(), "then only if the maker reads its mailbox");
+    back.polled(B256::repeat_byte(0x11), later + STALE_SECS);
+    assert_eq!(back.listings(None, true, later + STALE_SECS).len(), 1);
+}
+
+#[tokio::test]
+async fn liveness_can_be_switched_off_or_only_reported() {
+    let maker = PrivateKeySigner::random();
+    let off = relay().with_liveness(0, true);
+    fund(&off, maker.address(), 1);
+    off.post(with_mailbox(&maker, 1, 0x11), NOW).await.unwrap();
+    assert_eq!(off.listings(None, true, NOW + 20 * 24 * 3600).len(), 1);
+    assert!(off.listings_board(None, true, true, NOW + 20 * 24 * 3600).stale.is_empty());
+    // hideStale off: every app still gets the offer; apps that know `stale` can tell
+    let shown = relay().with_liveness(600, false);
+    fund(&shown, maker.address(), 1);
+    shown.post(with_mailbox(&maker, 1, 0x11), NOW).await.unwrap();
+    let b = shown.listings_board(None, true, false, NOW + 600);
+    assert_eq!((b.listings.len(), b.stale.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_cancel_reaches_the_peer_relays_and_the_offer_never_comes_back_there() {
+    let (a, b, c) = (relay(), relay(), relay());
+    let (maker, other) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    for r in [&a, &b, &c] {
+        fund(r, maker.address(), 1);
+        fund(r, other.address(), 1);
+    }
+    let o = with_mailbox(&maker, 1, 0x11);
+    a.post(o.clone(), NOW).await.unwrap();
+    b.post(o.clone(), NOW).await.unwrap();
+    assert!(a.cancels().is_empty());
+    // The maker's cancel reached only relay a
+    a.cancel(&cancel_of(&maker, 1), NOW + 10).unwrap();
+    let told = a.cancels();
+    assert_eq!(told.len(), 1);
+    // b held the offer: closed there, for good
+    assert_eq!(b.cancel_from_peer(&told[0], NOW + 40), Ok(true));
+    assert_eq!(b.cancel_from_peer(&told[0], NOW + 70), Ok(false), "known already");
+    assert!(b.listings(None, true, NOW + 70).is_empty());
+    let mut reads = 10;
+    assert_eq!(b.post_from_peer(o.clone(), None, NOW + 70, &mut reads).await, Err(RelayError::Closed));
+    assert_eq!(b.cancels(), told, "and b passes it on");
+    // c never saw the offer: the cancel is kept, and the offer refused when another relay hands it over
+    assert_eq!(c.cancel_from_peer(&told[0], NOW + 40), Ok(true));
+    assert_eq!(c.post_from_peer(o.clone(), None, NOW + 70, &mut reads).await, Err(RelayError::Closed));
+    assert_eq!(c.post(o.clone(), NOW + 70).await, Err(RelayError::Closed));
+    assert_eq!(reads, 10, "without a look at the chain");
+    // Only the maker's own signature counts
+    let mut forged = cancel_of(&maker, 2);
+    forged.cancel.id = B256::repeat_byte(3);
+    assert!(matches!(c.cancel_from_peer(&forged, NOW), Err(RelayError::Listing(_))));
+    // Someone else's cancel of an id does not close, or keep out, the maker's offer of that id
+    let theirs = with_mailbox(&maker, 5, 0x11);
+    assert_eq!(c.cancel_from_peer(&cancel_of(&other, 5), NOW), Ok(true));
+    assert_eq!(c.post(theirs.clone(), NOW).await, Ok(true));
+    b.post(theirs, NOW).await.unwrap();
+    assert_eq!(b.cancel_from_peer(&cancel_of(&other, 5), NOW), Ok(true), "kept, but nothing of the maker's is closed");
+    assert_eq!(b.listings(None, true, NOW).len(), 1);
+    // The cancels are saved with the rest
+    let back = relay();
+    back.restore(serde_json::from_slice(&serde_json::to_vec(&c.snapshot()).unwrap()).unwrap());
+    assert_eq!(back.cancels().len(), 2);
+    fund(&back, maker.address(), 1);
+    assert_eq!(back.post(o.clone(), NOW + 70).await, Err(RelayError::Closed));
+    // A state file from before v1.3.13 has no cancels
+    let mut old = serde_json::to_value(c.snapshot()).unwrap();
+    old.as_object_mut().unwrap().remove("cancels");
+    assert!(serde_json::from_value::<Snapshot>(old).unwrap().cancels.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_before_its_offer_is_answered_as_before_and_remembered() {
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    // The offer has not been copied here yet when the maker's app cancels it on every relay
+    assert_eq!(r.cancel(&cancel_of(&maker, 1), NOW), Err(RelayError::NotFound), "the app reads this as: not listed there");
+    let mut reads = 10;
+    assert_eq!(r.post_from_peer(with_mailbox(&maker, 1, 0x11), None, NOW + 30, &mut reads).await, Err(RelayError::Closed));
+    // Forgotten once the offer could no longer be open anywhere
+    r.prune(NOW + monzero_dex_evm::listing::MAX_LIFETIME_V2 + 1);
+    assert!(r.cancels().is_empty());
+}
+
+#[tokio::test]
+async fn a_month_long_offer_cancelled_early_stays_closed_after_a_week() {
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    let o = with_mailbox(&maker, 1, 0x11);
+    r.post(o.clone(), NOW).await.unwrap();
+    r.cancel(&cancel_of(&maker, 1), NOW + 60).unwrap();
+    let later = NOW + ARCHIVE_SECS + 3600;
+    r.prune(later);
+    assert_eq!(r.post(o.clone(), later).await, Err(RelayError::Closed), "anyone could post its signed text again");
+    assert_eq!(r.cancels().len(), 1, "peers are still told");
+    // Without the signed cancel too (a state file from before v1.3.13 holds only the closed id)
+    let mut snap = r.snapshot();
+    snap.cancels.clear();
+    let old = relay();
+    fund(&old, maker.address(), 1);
+    old.restore(snap);
+    old.prune(later);
+    assert_eq!(old.post(o, later).await, Err(RelayError::Closed));
+    // Once the offer has run out its cancel is of no use to anyone
+    r.prune(NOW + 30 * 24 * 3600 + 1);
+    assert!(r.cancels().is_empty());
+}
+
+#[tokio::test]
+async fn a_seller_needs_gas_for_each_of_its_open_offers_where_a_minimum_is_set() {
+    let per_offer = U256::from(ETH / 5000); // 0.0002 ETH
+    let r = relay().with_min_gas(BTreeMap::from([(1, per_offer)]));
+    let a = PrivateKeySigner::random();
+    assert_eq!(r.post(offer(&a, 1, Side::SellXmz, ETH / 100, 10_000), NOW).await, Err(RelayError::Unfunded), "no gas");
+    fund(&r, a.address(), 1);
+    assert_eq!(r.post(offer(&a, 1, Side::SellXmz, ETH / 100, 10_000), NOW).await, Err(RelayError::GasShort(per_offer)), "dust is not gas");
+    fund(&r, a.address(), ETH / 2000); // 0.0005 ETH: two offers and a half
+    assert_eq!(r.post(offer(&a, 1, Side::SellXmz, ETH / 100, 10_000), NOW).await, Ok(true));
+    assert_eq!(r.post(offer(&a, 2, Side::SellXmz, ETH / 100, 10_000), NOW).await, Ok(true));
+    assert_eq!(r.post(offer(&a, 3, Side::SellXmz, ETH / 100, 10_000), NOW).await, Err(RelayError::GasShort(per_offer * U256::from(3u64))));
+    // An offer that buys is backed by the coin it pays, as before
+    assert_eq!(r.post(offer(&a, 4, Side::BuyXmz, ETH / 2000, 1_000), NOW).await, Ok(true));
+    // A cancelled offer no longer counts
+    r.cancel(&cancel_of(&a, 1), NOW).unwrap();
+    assert_eq!(r.post(offer(&a, 3, Side::SellXmz, ETH / 100, 10_000), NOW).await, Ok(true));
+    // What an app keeps for fees covers five offers on every real network
+    for (chain, reserve) in [(1u64, 4_500_000_000_000_000u64), (56, 1_500_000_000_000_000), (monzero_dex_evm::Chain::SolMainnet.id(), 4_500_000)] {
+        assert!(default_min_gas(chain) > U256::from(1u64));
+        assert!(default_min_gas(chain) * U256::from(MAX_PER_MAKER) <= U256::from(reserve), "chain {chain}");
+    }
+    assert_eq!(default_min_gas(31337), U256::from(1u64), "test networks: not empty, as before");
+    assert_eq!(relay().min_gas(1), U256::from(1u64));
+}
+
+#[tokio::test]
+async fn offers_from_a_peer_cost_a_bounded_number_of_chain_reads() {
+    let r = relay();
+    let reads_made = || *r.chains[&1].reads.lock().unwrap();
+    let makers: Vec<PrivateKeySigner> = (0..4).map(|_| PrivateKeySigner::random()).collect();
+    // A peer hands over offers of accounts that hold nothing: two reads allowed this round
+    let mut left = 2;
+    assert_eq!(r.post_from_peer(offer(&makers[0], 1, Side::SellXmz, ETH / 100, 10_000), None, NOW, &mut left).await, Err(RelayError::Unfunded));
+    assert_eq!(r.post_from_peer(offer(&makers[0], 2, Side::SellXmz, ETH / 100, 10_000), None, NOW, &mut left).await, Err(RelayError::Unfunded));
+    assert_eq!((left, reads_made()), (1, 1), "the same account is read once");
+    assert_eq!(r.post_from_peer(offer(&makers[1], 3, Side::SellXmz, ETH / 100, 10_000), None, NOW, &mut left).await, Err(RelayError::Unfunded));
+    assert_eq!(r.post_from_peer(offer(&makers[2], 4, Side::SellXmz, ETH / 100, 10_000), None, NOW, &mut left).await, Err(RelayError::PeerBudget));
+    assert_eq!((left, reads_made()), (0, 2), "the rest wait for the next round");
+    // The next round: what was read is not read again
+    let mut left = 2;
+    assert_eq!(r.post_from_peer(offer(&makers[0], 1, Side::SellXmz, ETH / 100, 10_000), None, NOW + 30, &mut left).await, Err(RelayError::Unfunded));
+    assert_eq!((left, reads_made()), (2, 2));
+    // A funded maker's offer comes in, and its further offers cost nothing more
+    fund(&r, makers[3].address(), 1);
+    assert_eq!(r.post_from_peer(offer(&makers[3], 5, Side::SellXmz, ETH / 100, 10_000), None, NOW + 30, &mut left).await, Ok(true));
+    assert_eq!(r.post_from_peer(offer(&makers[3], 6, Side::SellXmz, ETH / 100, 10_000), None, NOW + 30, &mut left).await, Ok(true));
+    assert_eq!((left, reads_made()), (1, 3));
+    // A maker posting here itself is always read fresh: it may have just paid its account in
+    fund(&r, makers[0].address(), 1);
+    assert_eq!(r.post(offer(&makers[0], 1, Side::SellXmz, ETH / 100, 10_000), NOW + 40).await, Ok(true));
+    // An old read is not used
+    fund(&r, makers[1].address(), 1);
+    let mut left = 1;
+    assert_eq!(r.post_from_peer(offer(&makers[1], 3, Side::SellXmz, ETH / 100, 10_000), None, NOW + BALANCE_CACHE_SECS - 1, &mut left).await, Err(RelayError::Unfunded));
+    assert_eq!(r.post_from_peer(offer(&makers[1], 3, Side::SellXmz, ETH / 100, 10_000), None, NOW + BALANCE_CACHE_SECS, &mut left).await, Ok(true));
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn makers_with_completed_trades_are_named_with_the_list() {
+    let r = relay();
+    let (proven, fresh, taker) = (PrivateKeySigner::random(), PrivateKeySigner::random(), PrivateKeySigner::random());
+    fund(&r, proven.address(), 1);
+    fund(&r, fresh.address(), 1);
+    let filled = offer(&proven, 1, Side::SellXmz, ETH / 100, 10_000);
+    r.post(filled.clone(), NOW).await.unwrap();
+    r.post(offer(&proven, 2, Side::SellXmz, ETH / 100, 10_000), NOW).await.unwrap();
+    r.post(offer(&fresh, 3, Side::SellXmz, ETH / 100, 10_000), NOW).await.unwrap();
+    assert!(r.listings_board(None, true, false, NOW).fills.is_empty());
+    let tx: TxId = B256::repeat_byte(0x71).into();
+    r.chains[&1].claims.lock().unwrap().insert(tx.clone(), ClaimLookup::Final { swap: swap_for(&filled.listing, taker.address()), at: NOW });
+    r.report(1, tx, NOW).await.unwrap();
+    let b = r.listings_board(None, true, false, NOW);
+    assert_eq!(b.listings.len(), 2);
+    assert_eq!(b.fills, BTreeMap::from([(proven.address(), 1)]));
+    // Counted again from the saved trades after a restart
+    let back = relay();
+    back.restore(serde_json::from_slice(&serde_json::to_vec(&r.snapshot()).unwrap()).unwrap());
+    assert_eq!(back.listings_board(None, true, false, NOW).fills, BTreeMap::from([(proven.address(), 1)]));
 }

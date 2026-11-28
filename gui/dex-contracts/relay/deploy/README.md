@@ -38,3 +38,21 @@ Most boxes are Tor onion services, so the hubs read them through a local Tor cli
 Without Tor the relay still starts and lists boxes with public IPs; onions are refused.
 The Caddy snippet passes the sender's address (`header_up X-Real-IP {remote_host}`): without
 it every sender looks like 127.0.0.1 and all of them share one write limit (older snippet).
+
+## Offers of makers that left, cancels, gas (since v1.3.13)
+
+Nothing has to be added to the config files; the defaults are meant for the public relays.
+
+- `"staleSecs": 1800`, `"hideStale": true`: an open offer whose maker has not read its mailbox on
+  this relay for half an hour is left out of `/v1/listings` and `/v1/direct/listings` (it stays
+  stored; the maker's next read shows it again). Apps read their mailboxes every 20 seconds per
+  open offer, so a maker that is online is never left out. After a restart every offer has a
+  full period again. `?stale=1` lists them too, named in `stale`. `"staleSecs": 0` switches the
+  rule off; `"hideStale": false` lists stale offers for every app and only names them.
+- Per chain `"minGasPerOffer"` (smallest unit, as `maxValueWei`): what a maker that sells for the
+  chain's own coin must hold per open offer. Absent: 0.0002 ETH, 0.0001 BNB, 0.0005 SOL on the
+  real networks, "not empty" elsewhere. `"1"` is the rule from before v1.3.13.
+- `/v1/closed` hands the makers' signed cancels to the other relay, which closes those offers
+  too. It works once both relays run v1.3.13; a relay from before simply has no such list.
+- Rolling back to an older binary is safe: it reads the newer `relay.json` and skips what it
+  does not know.

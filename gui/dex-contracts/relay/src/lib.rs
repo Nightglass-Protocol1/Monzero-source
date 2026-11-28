@@ -38,6 +38,30 @@ pub const MAIL_SECS: u64 = 2 * 3600;
 pub const MAIL_PER_BOX: usize = 2048;
 /// All mail held at once, in bytes
 pub const MAIL_TOTAL: usize = 256 * 1024 * 1024;
+/// An open offer whose mailbox nobody read for this long is "stale": its maker is not there to
+/// answer a take. A maker's app reads the mailbox of each open offer in turn, one every 20
+/// seconds (a few minutes between two reads at the very worst: many offers, slow nodes); the
+/// liquidity bot reads all of its offers every round. Half an hour is far above both, so a maker
+/// that is online is never counted out. The offer stays stored: the next read makes it live again.
+pub const STALE_SECS: u64 = 30 * 60;
+/// How long a balance read for an offer copied from a peer relay is used again
+pub const BALANCE_CACHE_SECS: u64 = 600;
+/// Signed cancels held for peer relays; of these, at most `MAX_EARLY_CANCELS` for offers not seen here
+pub const MAX_CANCELS: usize = 10_000;
+pub const MAX_EARLY_CANCELS: usize = 4_000;
+
+/// The least of a chain's own coin a maker that sells for it must hold per open offer on the real
+/// networks: about what its claim transaction costs. Far below what any app keeps for fees
+/// (0.0045 ETH, 0.0015 BNB, 0.0045 SOL), so five offers of an honest small maker still pass.
+/// Elsewhere (test networks): 1, the old rule "not empty".
+pub fn default_min_gas(chain_id: u64) -> U256 {
+    match monzero_dex_evm::Chain::from_id(chain_id) {
+        Some(monzero_dex_evm::Chain::EthMainnet) => U256::from(200_000_000_000_000u64), // 0.0002 ETH
+        Some(monzero_dex_evm::Chain::BscMainnet) => U256::from(100_000_000_000_000u64), // 0.0001 BNB
+        Some(monzero_dex_evm::Chain::SolMainnet) => U256::from(500_000u64),             // 0.0005 SOL
+        _ => U256::from(1u64),
+    }
+}
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RelayError {
@@ -51,6 +75,10 @@ pub enum RelayError {
     Full,
     #[error("the maker's account does not hold enough to back this offer")]
     Unfunded,
+    #[error("the maker's account holds too little of the chain's coin for the network fees of its open offers (it needs {0}, in the coin's smallest unit)")]
+    GasShort(U256),
+    #[error("too many new offers from this relay at once; the rest are read next time")]
+    PeerBudget,
     #[error("no such offer")]
     NotFound,
     #[error("chain {0} is not served here")]
@@ -224,6 +252,22 @@ pub struct Snapshot {
     pub direct_active: Vec<SignedDirectListing>,
     #[serde(default)]
     pub direct_closed: Vec<(B256, u64)>,
+    /// Signed cancels: (cancel, forget after, the offer was not known here)
+    #[serde(default)]
+    pub cancels: Vec<(SignedCancel, u64, bool)>,
+}
+
+/// One answer to "which offers are open": the offers, and what the relay knows about them
+/// beside what their makers signed
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Board<T> {
+    pub listings: Vec<T>,
+    /// Of `listings`: those whose maker has not read its mailbox for `STALE_SECS` (only when asked for)
+    pub stale: Vec<B256>,
+    /// Offer id -> when its maker last read its mailbox here (or the offer arrived)
+    pub last_seen: BTreeMap<B256, u64>,
+    /// Maker -> trades of its offers this relay saw complete on chain (makers with none are left out)
+    pub fills: BTreeMap<Address, u32>,
 }
 
 /// Direct (coin <-> coin) offers: open ones, and the ids of closed ones (never accepted again)
@@ -246,6 +290,18 @@ struct State {
     /// mailbox -> (received at, sealed letter)
     mail: HashMap<B256, Vec<(u64, Bytes)>>,
     mail_bytes: usize,
+    /// maker -> completed trades of its offers
+    fills: HashMap<Address, u32>,
+}
+
+impl State {
+    /// Records a trade once; counts it for its offer's maker
+    fn add_print(&mut self, p: Print) {
+        if let Some(o) = self.active.get(&p.listing).or_else(|| self.archive.get(&p.listing)) {
+            *self.fills.entry(o.listing.maker).or_default() += 1;
+        }
+        self.prints.push(p);
+    }
 }
 
 pub struct Relay<C> {
@@ -260,6 +316,19 @@ pub struct Relay<C> {
     direct: Mutex<DirectBook>,
     /// Tests only: more swap contracts on the local test chain (31337)
     direct_local: Vec<Address>,
+    /// Seconds without a mailbox read after which an offer is stale (0: never)
+    stale_secs: u64,
+    /// Stale offers are left out of the lists unless asked for
+    hide_stale: bool,
+    /// Offer id -> its maker's last mailbox read (or when the offer arrived, or the first upkeep
+    /// after a start). Never saved: after a restart every maker starts with a full period.
+    seen: Mutex<HashMap<B256, u64>>,
+    /// chain id -> the least gas coin per open offer of a maker that sells for the chain's coin
+    min_gas: BTreeMap<u64, U256>,
+    /// (chain id, account) -> (balance, read at), for offers copied from peer relays
+    balances: Mutex<HashMap<(u64, B256), (U256, u64)>>,
+    /// (offer id, maker) -> (signed cancel, forget after, the offer was not known here)
+    cancels: Mutex<HashMap<(B256, Address), (SignedCancel, u64, bool)>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -271,7 +340,174 @@ pub enum PrintStatus {
 
 impl<C: ChainView> Relay<C> {
     pub fn new(rules: Rules, chains: BTreeMap<u64, C>) -> Self {
-        Relay { rules, chains, state: Mutex::default(), utxo_networks: Default::default(), utxo: Mutex::default(), direct_mainnet: false, direct: Mutex::default(), direct_local: vec![] }
+        Relay {
+            rules,
+            chains,
+            state: Mutex::default(),
+            utxo_networks: Default::default(),
+            utxo: Mutex::default(),
+            direct_mainnet: false,
+            direct: Mutex::default(),
+            direct_local: vec![],
+            stale_secs: STALE_SECS,
+            hide_stale: true,
+            seen: Mutex::default(),
+            min_gas: BTreeMap::new(),
+            balances: Mutex::default(),
+            cancels: Mutex::default(),
+        }
+    }
+
+    /// `stale_secs`: 0 = no offer is ever stale. `hide`: stale offers are left out unless asked for.
+    pub fn with_liveness(mut self, stale_secs: u64, hide: bool) -> Self {
+        self.stale_secs = stale_secs;
+        self.hide_stale = hide;
+        self
+    }
+
+    pub fn stale_secs(&self) -> u64 {
+        self.stale_secs
+    }
+
+    pub fn hide_stale(&self) -> bool {
+        self.hide_stale
+    }
+
+    /// The least gas coin per open offer, per chain (a chain not named: 1, "not empty")
+    pub fn with_min_gas(mut self, min: BTreeMap<u64, U256>) -> Self {
+        self.min_gas = min;
+        self
+    }
+
+    pub fn min_gas(&self, chain_id: u64) -> U256 {
+        self.min_gas.get(&chain_id).copied().unwrap_or(U256::from(1u64)).max(U256::from(1u64))
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, HashMap<B256, u64>> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn held_cancels(&self) -> std::sync::MutexGuard<'_, HashMap<(B256, Address), (SignedCancel, u64, bool)>> {
+        self.cancels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A mailbox was read: the offers it belongs to have a maker that is there
+    pub fn polled(&self, mailbox: B256, now: u64) {
+        let mut ids: Vec<B256> = self.state().active.values().filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.id).collect();
+        ids.extend(self.direct_book().active.values().filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.id));
+        if !ids.is_empty() {
+            let mut seen = self.seen();
+            for id in ids {
+                seen.insert(id, now);
+            }
+        }
+    }
+
+    /// An offer unknown to the clock (just after a start) is not stale
+    fn is_stale(&self, seen: &HashMap<B256, u64>, id: &B256, now: u64) -> bool {
+        self.stale_secs != 0 && seen.get(id).is_some_and(|at| at.saturating_add(self.stale_secs) <= now)
+    }
+
+    /// Splits open offers into the answer: stale ones left out, or (`with_stale`) named
+    fn board<T>(&self, all: Vec<T>, id: impl Fn(&T) -> B256, maker: impl Fn(&T) -> Address, with_stale: bool, now: u64) -> Board<T> {
+        let mut out = Board { listings: Vec::with_capacity(all.len()), stale: vec![], last_seen: BTreeMap::new(), fills: BTreeMap::new() };
+        {
+            let seen = self.seen();
+            for o in all {
+                let i = id(&o);
+                let stale = self.is_stale(&seen, &i, now);
+                if stale && self.hide_stale && !with_stale {
+                    continue;
+                }
+                if stale {
+                    out.stale.push(i);
+                }
+                if let Some(at) = seen.get(&i) {
+                    out.last_seen.insert(i, *at);
+                }
+                out.listings.push(o);
+            }
+        }
+        let s = self.state();
+        for o in &out.listings {
+            if let Some(n) = s.fills.get(&maker(o)) {
+                out.fills.insert(maker(o), *n);
+            }
+        }
+        out
+    }
+
+    /// A balance for backing an offer. From a maker: always read. For an offer copied from a peer
+    /// relay (`reads`: chain reads this peer may still cost this round): a recent read is used again.
+    async fn backing(&self, chain: &C, chain_id: u64, maker: Address, sol: Option<B256>, now: u64, reads: Option<&mut usize>) -> Result<U256, RelayError> {
+        let key = (chain_id, sol.unwrap_or_else(|| maker.into_word()));
+        if let Some(left) = reads {
+            let cached = self.balances.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+            if let Some((balance, at)) = cached {
+                if at <= now && at + BALANCE_CACHE_SECS > now {
+                    return Ok(balance);
+                }
+            }
+            if *left == 0 {
+                return Err(RelayError::PeerBudget);
+            }
+            *left -= 1;
+        }
+        let balance = match sol {
+            Some(account) => chain.sol_balance(account).await,
+            None => chain.balance(maker).await,
+        }
+        .map_err(RelayError::ChainRead)?;
+        let mut held = self.balances.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() >= 20_000 {
+            held.retain(|_, (_, at)| *at + BALANCE_CACHE_SECS > now);
+        }
+        held.insert(key, (balance, now));
+        Ok(balance)
+    }
+
+    /// Keeps a signed cancel for the peers. False: no room (an offer unknown here, and too many of those)
+    fn keep_cancel(&self, signed: &SignedCancel, until: u64, early: bool) -> bool {
+        let mut held = self.held_cancels();
+        let key = (signed.cancel.id, signed.cancel.maker);
+        if let Some(known) = held.get_mut(&key) {
+            // The offer turned up after its cancel: kept as long as the offer could come back
+            if known.2 && !early {
+                (known.1, known.2) = (until, false);
+            }
+            return true;
+        }
+        if held.len() >= MAX_CANCELS || (early && held.values().filter(|c| c.2).count() >= MAX_EARLY_CANCELS) {
+            return false;
+        }
+        held.insert(key, (signed.clone(), until, early));
+        true
+    }
+
+    fn cancelled(&self, id: B256, maker: Address) -> bool {
+        self.held_cancels().contains_key(&(id, maker))
+    }
+
+    /// The signed cancels held, for peer relays (each checks the signatures itself)
+    pub fn cancels(&self) -> Vec<SignedCancel> {
+        let mut out: Vec<_> = self.held_cancels().values().map(|c| c.0.clone()).collect();
+        out.sort_by(|a, b| a.cancel.id.cmp(&b.cancel.id).then(a.cancel.maker.cmp(&b.cancel.maker)));
+        out
+    }
+
+    /// A signed cancel a peer relay holds: closes the offer here too (XMZ or direct), or is kept so
+    /// the offer is refused when it arrives. True when it was news.
+    pub fn cancel_from_peer(&self, signed: &SignedCancel, now: u64) -> Result<bool, RelayError> {
+        // One already held was checked when it came; any signed cancel of (offer, maker) says the same
+        let held = self.cancelled(signed.cancel.id, signed.cancel.maker);
+        if !held {
+            signed.verify()?;
+        }
+        if let Some(until) = self.close_cancelled(signed, now).or_else(|| self.close_cancelled_direct(signed, now)) {
+            self.keep_cancel(signed, until, false);
+            return Ok(true);
+        }
+        Ok(!held && self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true))
     }
 
     pub fn with_direct_mainnet(mut self, on: bool) -> Self {
@@ -301,6 +537,15 @@ impl<C: ChainView> Relay<C> {
     /// Accepts a signed direct offer. Idempotent for the same offer. The maker's account must hold
     /// what it gives (on Solana: its named Solana account).
     pub async fn post_direct(&self, signed: SignedDirectListing, now: u64) -> Result<bool, RelayError> {
+        self.post_direct_inner(signed, now, None).await
+    }
+
+    /// As `post_direct`, for an offer copied from a peer relay (see `post_from_peer`)
+    pub async fn post_direct_from_peer(&self, signed: SignedDirectListing, now: u64, reads: &mut usize) -> Result<bool, RelayError> {
+        self.post_direct_inner(signed, now, Some(reads)).await
+    }
+
+    async fn post_direct_inner(&self, signed: SignedDirectListing, now: u64, reads: Option<&mut usize>) -> Result<bool, RelayError> {
         signed.verify(&self.direct_rules(), now)?;
         let l = &signed.listing;
         let gives = self.chain(l.gives.chain_id)?;
@@ -320,12 +565,16 @@ impl<C: ChainView> Relay<C> {
                 return Err(RelayError::Full);
             }
         }
-        let balance = match (gives.solana(), l.maker_sol) {
-            (true, Some(account)) => gives.sol_balance(account).await,
-            (true, None) => return Err(RelayError::SolAccount),
-            (false, _) => gives.balance(l.maker).await,
+        // Its maker cancelled it (a peer relay told us, or the cancel came before the offer)
+        if self.cancelled(l.id, l.maker) {
+            return Err(RelayError::Closed);
         }
-        .map_err(RelayError::ChainRead)?;
+        let account = match (gives.solana(), l.maker_sol) {
+            (true, Some(account)) => Some(account),
+            (true, None) => return Err(RelayError::SolAccount),
+            (false, _) => None,
+        };
+        let balance = self.backing(gives, l.gives.chain_id, l.maker, account, now, reads).await?;
         // The coin itself, or for a token (USDT) the chain's coin for its fees: the relay does not
         // read token balances (the maker's own app checks the tokens before posting)
         let backed = if l.gives.asset == Address::ZERO { balance >= l.gives.value } else { !balance.is_zero() };
@@ -336,28 +585,49 @@ impl<C: ChainView> Relay<C> {
         if book.closed.contains_key(&l.id) || book.active.contains_key(&l.id) {
             return Ok(false);
         }
-        book.active.insert(l.id, signed);
+        let id = l.id;
+        book.active.insert(id, signed);
+        drop(book);
+        self.seen().insert(id, now);
         Ok(true)
+    }
+
+    /// Closes the maker's open direct offer; the time until which its id must stay refused
+    fn close_cancelled_direct(&self, signed: &SignedCancel, now: u64) -> Option<u64> {
+        let mut book = self.direct_book();
+        let expires = book.active.get(&signed.cancel.id).filter(|o| o.listing.maker == signed.cancel.maker)?.listing.expires_at;
+        book.active.remove(&signed.cancel.id);
+        // Kept as closed until the offer itself has run out (and a week more, as every closed id):
+        // a month-long offer cancelled early must not be accepted again after a week
+        book.closed.insert(signed.cancel.id, now.max(expires));
+        Some(expires)
     }
 
     pub fn cancel_direct(&self, signed: &SignedCancel, now: u64) -> Result<(), RelayError> {
         signed.verify()?;
-        let mut book = self.direct_book();
-        let listing = book.active.get(&signed.cancel.id).ok_or(RelayError::NotFound)?;
-        if listing.listing.maker != signed.cancel.maker {
-            return Err(RelayError::NotFound);
+        match self.close_cancelled_direct(signed, now) {
+            Some(until) => {
+                self.keep_cancel(signed, until, false);
+                Ok(())
+            }
+            None => {
+                // Not open here: kept, so the offer is refused if a peer relay still hands it over
+                self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true);
+                Err(RelayError::NotFound)
+            }
         }
-        book.active.remove(&signed.cancel.id);
-        book.closed.insert(signed.cancel.id, now);
-        Ok(())
     }
 
-    /// Open direct offers, oldest first (`pair`: one pair only, e.g. "BNB/ETH")
+    /// Open direct offers, oldest first (`pair`: one pair only, e.g. "BNB/ETH"), without the stale ones
     pub fn direct_listings(&self, pair: Option<&str>, now: u64) -> Vec<SignedDirectListing> {
-        let book = self.direct_book();
-        let mut out: Vec<_> = book.active.values().filter(|o| o.listing.expires_at > now && pair.is_none_or(|p| o.listing.pair == p)).cloned().collect();
+        self.direct_board(pair, false, now).listings
+    }
+
+    /// As `direct_listings`, with what the relay knows about them (`with_stale`: stale ones too, named)
+    pub fn direct_board(&self, pair: Option<&str>, with_stale: bool, now: u64) -> Board<SignedDirectListing> {
+        let mut out: Vec<_> = self.direct_book().active.values().filter(|o| o.listing.expires_at > now && pair.is_none_or(|p| o.listing.pair == p)).cloned().collect();
         out.sort_by(|a, b| a.listing.created_at.cmp(&b.listing.created_at).then(a.listing.id.cmp(&b.listing.id)));
-        out
+        self.board(out, |o| o.listing.id, |o| o.listing.maker, with_stale, now)
     }
 
     pub fn direct_listing(&self, id: B256) -> Option<SignedDirectListing> {
@@ -412,6 +682,17 @@ impl<C: ChainView> Relay<C> {
 
     /// As `post`; `account` is the maker's signed Solana account, which an offer on Solana needs
     pub async fn post_with(&self, signed: SignedListing, account: Option<SignedSolAccount>, now: u64) -> Result<bool, RelayError> {
+        self.post_inner(signed, account, now, None).await
+    }
+
+    /// As `post_with`, for an offer copied from a peer relay. `reads`: how many chain reads this
+    /// peer may still cost this round; a balance read in the last minutes is used again and costs
+    /// none. With none left the offer waits for a later round (`PeerBudget`).
+    pub async fn post_from_peer(&self, signed: SignedListing, account: Option<SignedSolAccount>, now: u64, reads: &mut usize) -> Result<bool, RelayError> {
+        self.post_inner(signed, account, now, Some(reads)).await
+    }
+
+    async fn post_inner(&self, signed: SignedListing, account: Option<SignedSolAccount>, now: u64, reads: Option<&mut usize>) -> Result<bool, RelayError> {
         signed.verify(&self.rules, now)?;
         let l = &signed.listing;
         let chain = self.chain(l.chain_id)?;
@@ -438,22 +719,37 @@ impl<C: ChainView> Relay<C> {
                 return Err(RelayError::Full);
             }
         }
-        // Spam guard: the maker's account backs the offer (the coin for a buyer, gas for a seller)
-        let balance = match &account {
-            Some(a) => chain.sol_balance(a.note.account).await,
-            None => chain.balance(l.maker).await,
+        // Its maker cancelled it (a peer relay told us, or the cancel came before the offer)
+        if self.cancelled(l.id, l.maker) {
+            return Err(RelayError::Closed);
         }
-        .map_err(RelayError::ChainRead)?;
+        // A seller for the chain's own coin pays its claim itself: gas for this offer and for each
+        // such offer it already has open
+        let sells_for_coin = |o: &monzero_dex_evm::listing::Listing| o.maker_role() == Role::Claimer && o.asset() == Address::ZERO;
+        let per_offer = self.min_gas(l.chain_id);
+        let gas_needed = if sells_for_coin(l) && per_offer > U256::from(1u64) {
+            let open = self.state().active.values().filter(|o| o.listing.maker == l.maker && o.listing.chain_id == l.chain_id && o.listing.expires_at > now && sells_for_coin(&o.listing)).count();
+            per_offer.saturating_mul(U256::from(open + 1))
+        } else {
+            // No minimum set for this chain: "not empty", as before
+            U256::from(1u64)
+        };
+        // Spam guard: the maker's account backs the offer (the coin for a buyer, gas for a seller)
+        let balance = self.backing(chain, l.chain_id, l.maker, account.as_ref().map(|a| a.note.account), now, reads).await?;
         // A buyer backs the offer with the coin it pays; for a token (USDT) offer, as for a direct
         // offer, with the chain's coin for its fees: the relay does not read token balances (the
         // maker's own app checks the tokens before posting). Comparing the gas coin with a token
         // amount refused every USDT offer that buys (22 Nov 2026, USDT-BSC/XMR).
         let backed = match l.maker_role() {
             Role::Owner if l.asset() == Address::ZERO => balance >= l.value,
+            // A token (USDT) offer either way: not empty, as before (a relay may pay those fees)
             Role::Owner | Role::Claimer => !balance.is_zero(),
         };
         if !backed {
             return Err(RelayError::Unfunded);
+        }
+        if balance < gas_needed {
+            return Err(RelayError::GasShort(gas_needed));
         }
         let mut s = self.state();
         if s.closed.contains_key(&l.id) || s.active.contains_key(&l.id) {
@@ -462,28 +758,52 @@ impl<C: ChainView> Relay<C> {
         if let Some(a) = account {
             s.sol_accounts.insert(l.id, a);
         }
-        s.active.insert(l.id, signed);
+        let id = l.id;
+        s.active.insert(id, signed);
+        drop(s);
+        // New here: its maker gets a full period to read its mailbox
+        self.seen().insert(id, now);
         Ok(true)
+    }
+
+    /// Closes the maker's open offer; the time until which its id must stay refused
+    fn close_cancelled(&self, signed: &SignedCancel, now: u64) -> Option<u64> {
+        let mut s = self.state();
+        s.active.get(&signed.cancel.id).filter(|o| o.listing.maker == signed.cancel.maker)?;
+        let listing = s.active.remove(&signed.cancel.id).expect("present");
+        let expires = listing.listing.expires_at;
+        s.closed.insert(listing.listing.id, now);
+        s.archive.insert(listing.listing.id, listing);
+        Some(expires)
     }
 
     pub fn cancel(&self, signed: &SignedCancel, now: u64) -> Result<(), RelayError> {
         signed.verify()?;
-        let mut s = self.state();
-        let listing = s.active.get(&signed.cancel.id).ok_or(RelayError::NotFound)?;
-        if listing.listing.maker != signed.cancel.maker {
-            return Err(RelayError::NotFound);
+        match self.close_cancelled(signed, now) {
+            // The signed cancel is kept until the offer has run out, for the peer relays
+            Some(until) => {
+                self.keep_cancel(signed, until, false);
+                Ok(())
+            }
+            None => {
+                // Not open here: kept, so the offer is refused if a peer relay still hands it over
+                self.keep_cancel(signed, now + monzero_dex_evm::listing::MAX_LIFETIME_V2, true);
+                Err(RelayError::NotFound)
+            }
         }
-        let listing = s.active.remove(&signed.cancel.id).expect("present");
-        s.closed.insert(listing.listing.id, now);
-        s.archive.insert(listing.listing.id, listing);
-        Ok(())
     }
 
-    /// Open offers, lowest price (coin per XMZ) first. `partial`: also offers that may be partly
-    /// taken, which apps from before them cannot read (they read the whole list or nothing).
+    /// Open offers, lowest price (coin per XMZ) first, without the stale ones. `partial`: also
+    /// offers that may be partly taken, which apps from before them cannot read (they read the
+    /// whole list or nothing).
     pub fn listings(&self, pair: Option<&str>, partial: bool, now: u64) -> Vec<SignedListing> {
-        let s = self.state();
-        let mut out: Vec<_> = s
+        self.listings_board(pair, partial, false, now).listings
+    }
+
+    /// As `listings`, with what the relay knows about them (`with_stale`: stale ones too, named)
+    pub fn listings_board(&self, pair: Option<&str>, partial: bool, with_stale: bool, now: u64) -> Board<SignedListing> {
+        let mut out: Vec<_> = self
+            .state()
             .active
             .values()
             .filter(|o| o.listing.expires_at > now && pair.is_none_or(|p| o.listing.pair == p) && (partial || o.listing.schema == monzero_dex_evm::listing::LISTING_SCHEMA))
@@ -492,7 +812,7 @@ impl<C: ChainView> Relay<C> {
         // a.value / a.xmz against b.value / b.xmz, without rounding
         let key = |o: &SignedListing, other: &SignedListing| o.listing.value.saturating_mul(U256::from(other.listing.xmz));
         out.sort_by(|a, b| key(a, b).cmp(&key(b, a)).then(a.listing.id.cmp(&b.listing.id)));
-        out
+        self.board(out, |o| o.listing.id, |o| o.listing.maker, with_stale, now)
     }
 
     /// An open or recently closed offer
@@ -597,7 +917,7 @@ impl<C: ChainView> Relay<C> {
         };
         // One trade per offer: a second claim under the same offer is not another trade
         if s.print_txs.insert(tx.clone()) && !s.prints.iter().any(|p| p.listing == id) {
-            s.prints.push(Print { pair: l.pair.clone(), chain_id, tx, at, value, xmz, listing: id });
+            s.add_print(Print { pair: l.pair.clone(), chain_id, tx, at, value, xmz, listing: id });
         }
         if let Some(filled) = s.active.remove(&id) {
             s.archive.insert(id, filled);
@@ -669,10 +989,24 @@ impl<C: ChainView> Relay<C> {
             s.archive.insert(id, o);
         }
         s.archive.retain(|_, o| o.listing.expires_at + ARCHIVE_SECS > now);
-        let State { active, archive, sol_accounts, .. } = &mut *s;
+        let State { active, archive, sol_accounts, closed, .. } = &mut *s;
         sol_accounts.retain(|id, _| active.contains_key(id) || archive.contains_key(id));
-        s.closed.retain(|_, at| *at + ARCHIVE_SECS > now);
+        // A closed offer still held (a month-long one, cancelled early) stays closed: forgotten
+        // after a week it could be posted again by anyone who kept its signed text
+        closed.retain(|id, at| *at + ARCHIVE_SECS > now || archive.contains_key(id));
         s.pending.retain(|_, at| *at + PENDING_SECS > now);
+        let mut open: HashSet<B256> = s.active.keys().copied().collect();
+        drop(s);
+        open.extend(self.direct_book().active.keys().copied());
+        {
+            // Offers held from before this start: their makers' period starts now
+            let mut seen = self.seen();
+            seen.retain(|id, _| open.contains(id));
+            for id in open {
+                seen.entry(id).or_insert(now);
+            }
+        }
+        self.held_cancels().retain(|_, c| c.1 > now);
     }
 
     pub fn candles(&self, pair: &str, interval: u64, since: u64) -> Vec<Candle> {
@@ -717,6 +1051,7 @@ impl<C: ChainView> Relay<C> {
             utxo_closed,
             direct_active,
             direct_closed,
+            cancels: self.held_cancels().values().cloned().collect(),
         }
     }
 
@@ -742,7 +1077,7 @@ impl<C: ChainView> Relay<C> {
         }
         for p in snap.prints {
             if s.print_txs.insert(p.tx.clone()) {
-                s.prints.push(p);
+                s.add_print(p);
             }
         }
         s.pending.extend(snap.pending.into_iter().map(|(c, t, at)| ((c, t), at)));
@@ -754,6 +1089,13 @@ impl<C: ChainView> Relay<C> {
         for o in snap.direct_active {
             if !book.closed.contains_key(&o.listing.id) && o.verify(&rules, o.listing.created_at).is_ok() {
                 book.active.insert(o.listing.id, o);
+            }
+        }
+        drop(book);
+        let mut held = self.held_cancels();
+        for c in snap.cancels {
+            if c.0.verify().is_ok() {
+                held.insert((c.0.cancel.id, c.0.cancel.maker), c);
             }
         }
     }

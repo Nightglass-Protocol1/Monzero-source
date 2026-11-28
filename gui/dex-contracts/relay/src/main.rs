@@ -13,6 +13,10 @@
 //!
 //! Each contract must hold the XmzSwap runtime code the app pins. State is saved to
 //! `dataDir/relay.json` every minute and on shutdown.
+//!
+//! Optional: `"staleSecs"` (1800; 0 = off) and `"hideStale"` (true): an offer whose maker has not
+//! read its mailbox here for that long is left out of the lists until it reads again. Per chain
+//! `"minGasPerOffer"`: the least of the chain's coin a maker selling for it holds per open offer.
 
 use alloy::primitives::{keccak256, Address, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder};
@@ -48,6 +52,10 @@ struct ChainConfig {
     /// Solana). maxValueWei is in the chain's own coin and never applies to tokens.
     #[serde(default)]
     max_token_value: Option<U256>,
+    /// The least of the chain's own coin a maker that sells for it must hold per open offer
+    /// (absent: about one claim's fee on the real networks, see `default_min_gas`; "1": not empty)
+    #[serde(default)]
+    min_gas_per_offer: Option<U256>,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +98,27 @@ struct Config {
     /// Where the documents are fetched from every 10 minutes ("": only those posted here)
     #[serde(default = "default_control_source")]
     control_source: String,
+    /// An offer whose maker has not read its mailbox for this many seconds is stale (0: never)
+    #[serde(default = "default_stale_secs")]
+    stale_secs: u64,
+    /// Stale offers are left out of the lists (apps ask for them with ?stale=1). false: listed,
+    /// and named in the answer's `stale` (apps from before v1.3.13 then still show them)
+    #[serde(default = "default_hide_stale")]
+    hide_stale: bool,
 }
+
+fn default_stale_secs() -> u64 {
+    monzero_dex_relay::STALE_SECS
+}
+
+fn default_hide_stale() -> bool {
+    true
+}
+
+/// Chain reads (balances) one peer relay's new offers may cost per round; an announced relay's,
+/// which anyone can run, far fewer. Offers over it wait for the next round.
+const PEER_READS: usize = 200;
+const MESH_READS: usize = 20;
 
 fn default_control_key() -> String {
     "9eba2b1784ddfc23f028c03c78f862fecc81af81616722b56e671e6662e0a6fb".into()
@@ -167,25 +195,38 @@ struct Prints {
     prints: Vec<Print>,
 }
 
+#[derive(Deserialize)]
+struct Cancels {
+    /// One by one: a peer may hold cancels of a kind this relay does not know
+    cancels: Vec<serde_json::Value>,
+}
+
 /// Copies offers and trades from one peer relay, checking each again (signatures; claims on chain)
-async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str) -> Result<(usize, usize), String> {
+async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str, mut reads: usize) -> Result<(usize, usize), String> {
     let base = peer.trim_end_matches('/');
     let now = now();
     let mut offers = 0;
+    // First what the peer knows as cancelled (signed by the makers), so that no offer cancelled
+    // there is taken in or kept open here. A peer from before v1.3.13 has no such list.
+    if let Ok(c) = fetch::<Cancels>(client, &format!("{base}/v1/closed")).await {
+        for signed in c.cancels.into_iter().take(monzero_dex_relay::MAX_CANCELS).filter_map(|v| serde_json::from_value::<monzero_dex_evm::listing::SignedCancel>(v).ok()) {
+            let _ = relay.cancel_from_peer(&signed, now);
+        }
+    }
     // Offers on Solana come with their makers' signed Solana accounts (a peer that predates them has none)
     let mut accounts: std::collections::HashMap<B256, SignedSolAccount> =
         fetch::<SolAccounts>(client, &format!("{base}/v1/sol-accounts")).await.map(|a| a.accounts).unwrap_or_default().into_iter().take(10000).map(|a| (a.note.id, a)).collect();
     let listed = fetch::<Listings>(client, &format!("{base}/v1/listings?partial=1")).await?.listings;
     for signed in listed.into_iter().take(2000).filter_map(|v| serde_json::from_value::<SignedListing>(v).ok()) {
         let account = accounts.get(&signed.listing.id).cloned();
-        if relay.listing(signed.listing.id).is_none() && relay.post_with(signed, account, now).await == Ok(true) {
+        if relay.listing(signed.listing.id).is_none() && relay.post_from_peer(signed, account, now, &mut reads).await == Ok(true) {
             offers += 1;
         }
     }
     // Direct offers: a peer from before them has none (the request fails quietly)
     if let Ok(d) = fetch::<Listings>(client, &format!("{base}/v1/direct/listings")).await {
         for signed in d.listings.into_iter().take(2000).filter_map(|v| serde_json::from_value::<monzero_dex_evm::direct_listing::SignedDirectListing>(v).ok()) {
-            if relay.direct_listing(signed.listing.id).is_none() && relay.post_direct(signed, now).await == Ok(true) {
+            if relay.direct_listing(signed.listing.id).is_none() && relay.post_direct_from_peer(signed, now, &mut reads).await == Ok(true) {
                 offers += 1;
             }
         }
@@ -291,7 +332,18 @@ async fn main() {
     if config.direct_mainnet {
         eprintln!("direct (coin <-> coin) offers on the main networks: accepted");
     }
-    let relay = Arc::new(Relay::new(rules, chains).with_utxo_networks(config.utxo_networks.clone()).with_direct_mainnet(config.direct_mainnet));
+    let min_gas: BTreeMap<u64, U256> = config.chains.iter().map(|c| (c.chain_id, c.min_gas_per_offer.unwrap_or_else(|| monzero_dex_relay::default_min_gas(c.chain_id)))).collect();
+    let relay = Arc::new(
+        Relay::new(rules, chains)
+            .with_utxo_networks(config.utxo_networks.clone())
+            .with_direct_mainnet(config.direct_mainnet)
+            .with_liveness(config.stale_secs, config.hide_stale)
+            .with_min_gas(min_gas),
+    );
+    match config.stale_secs {
+        0 => eprintln!("liveness: off (no offer is ever stale)"),
+        secs => eprintln!("liveness: an offer whose maker has not read its mailbox for {secs} s is stale ({})", if config.hide_stale { "left out of the lists" } else { "listed, and named as stale" }),
+    }
     if let Ok(bytes) = std::fs::read(config.data_dir.join("relay.json")) {
         match serde_json::from_slice::<Snapshot>(&bytes) {
             Ok(snap) => relay.restore(snap),
@@ -327,7 +379,7 @@ async fn main() {
             loop {
                 tick.tick().await;
                 for peer in &peers {
-                    match sync(&relay, &client, peer).await {
+                    match sync(&relay, &client, peer, PEER_READS).await {
                         Ok((0, 0)) => {}
                         Ok((o, t)) => eprintln!("{peer}: {o} new offers, {t} new trades"),
                         Err(e) => eprintln!("{peer}: {e}"),
@@ -339,7 +391,7 @@ async fn main() {
                     let listed = mesh.listed(now());
                     let per_round = listed.len().div_ceil(10).max(1);
                     for r in listed.iter().skip(round % 10 * per_round).take(per_round) {
-                        match sync(&relay, &client, &r.url).await {
+                        match sync(&relay, &client, &r.url, MESH_READS).await {
                             Ok((0, 0)) => {}
                             Ok((o, t)) => eprintln!("mesh {}: {o} new offers, {t} new trades", r.url),
                             Err(e) => eprintln!("mesh {}: {e}", r.url),

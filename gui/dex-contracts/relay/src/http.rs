@@ -86,6 +86,20 @@ struct PairQuery {
     since: Option<u64>,
     /// `listings`: "1" to include offers that may be partly taken
     partial: Option<String>,
+    /// `listings`: "1" to include offers whose maker has not read its mailbox lately (named in `stale`)
+    stale: Option<String>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    v.as_deref().is_some_and(|p| p == "1" || p == "true")
+}
+
+/// The list of open offers as apps since the opening read it (`listings`: signed offers, nothing
+/// added inside them: apps refuse an offer with a field they do not know), and beside it what the
+/// relay knows: which of them are stale, when each maker was last seen, makers' completed trades.
+/// Apps from before these fields skip them.
+fn board_json<T: serde::Serialize>(b: crate::Board<T>, stale_secs: u64) -> Value {
+    json!({ "listings": b.listings, "stale": b.stale, "lastSeen": b.last_seen, "staleAfterSecs": stale_secs, "makerFills": b.fills })
 }
 
 #[derive(Deserialize)]
@@ -119,6 +133,7 @@ pub fn router<C: ChainView + 'static>(api: Arc<Api<C>>) -> Router {
         .route("/v1/listings/{id}", get(listing::<C>))
         .route("/v1/sol-accounts", get(sol_accounts::<C>))
         .route("/v1/cancel", post(cancel::<C>))
+        .route("/v1/closed", get(closed::<C>))
         .route("/v1/prints", get(prints::<C>).post(report::<C>))
         .route("/v1/candles", get(candles::<C>))
         .route("/v1/utxo/listings", get(utxo_listings::<C>).post(post_utxo::<C>))
@@ -150,7 +165,8 @@ async fn info<C: ChainView>(State(api): State<Arc<Api<C>>>) -> Json<Value> {
                 let xmr: Vec<String> = pairs.iter().map(|p| p.replace("/XMZ", "/XMR")).collect();
                 pairs.extend(xmr);
             }
-            json!({ "chainId": id, "pair": pair, "pairs": pairs, "contract": contract, "maxValue": rules.max_value.get(id), "maxTokenValue": rules.max_token_value.get(id) })
+            json!({ "chainId": id, "pair": pair, "pairs": pairs, "contract": contract, "maxValue": rules.max_value.get(id), "maxTokenValue": rules.max_token_value.get(id),
+                "minGasPerOffer": api.relay.min_gas(*id) })
         })
         .collect();
     Json(json!({
@@ -164,12 +180,13 @@ async fn info<C: ChainView>(State(api): State<Arc<Api<C>>>) -> Json<Value> {
         "peers": api.peers,
         "intervals": INTERVALS,
         "limits": { "openOffersPerMaker": crate::MAX_PER_MAKER, "writesPerMinute": WRITES_PER_MINUTE },
+        // An offer whose maker has not read its mailbox for this long is stale (0: never)
+        "liveness": { "staleAfterSecs": api.relay.stale_secs(), "hideStale": api.relay.hide_stale() },
     }))
 }
 
 async fn listings<C: ChainView>(State(api): State<Arc<Api<C>>>, Query(q): Query<PairQuery>) -> Json<Value> {
-    let partial = q.partial.as_deref().is_some_and(|p| p == "1" || p == "true");
-    Json(json!({ "listings": api.relay.listings(q.pair.as_deref(), partial, now()) }))
+    Json(board_json(api.relay.listings_board(q.pair.as_deref(), flag(&q.partial), flag(&q.stale), now()), api.relay.stale_secs()))
 }
 
 async fn listing<C: ChainView>(State(api): State<Arc<Api<C>>>, Path(id): Path<B256>) -> Result<Json<SignedListing>, Failure> {
@@ -217,6 +234,12 @@ async fn cancel<C: ChainView>(
     Ok(Json(json!({ "id": signed.cancel.id, "cancelled": true })))
 }
 
+/// The signed cancels held (of XMZ and direct offers alike), for peer relays: each checks the
+/// signatures itself, closes the offer and never takes it in again
+async fn closed<C: ChainView>(State(api): State<Arc<Api<C>>>) -> Json<Value> {
+    Json(json!({ "cancels": api.relay.cancels() }))
+}
+
 async fn prints<C: ChainView>(State(api): State<Arc<Api<C>>>, Query(q): Query<PairQuery>) -> Json<Value> {
     Json(json!({ "prints": api.relay.prints(q.pair.as_deref(), q.since.unwrap_or(0)) }))
 }
@@ -262,6 +285,8 @@ async fn post_mail<C: ChainView>(
 }
 
 async fn read_mail<C: ChainView>(State(api): State<Arc<Api<C>>>, Query(q): Query<MailQuery>) -> Json<Value> {
+    // Reading a mailbox is the sign that an offer's maker is there
+    api.relay.polled(q.to, now());
     let mail: Vec<Value> = api.relay.mail(q.to, q.since.unwrap_or(0)).into_iter().map(|(at, sealed)| json!({ "at": at, "sealed": sealed })).collect();
     Json(json!({ "to": q.to, "mail": mail }))
 }
@@ -315,7 +340,7 @@ async fn cancel_utxo<C: ChainView>(
 }
 
 async fn direct_listings<C: ChainView>(State(api): State<Arc<Api<C>>>, Query(q): Query<PairQuery>) -> Json<Value> {
-    Json(json!({ "listings": api.relay.direct_listings(q.pair.as_deref(), now()) }))
+    Json(board_json(api.relay.direct_board(q.pair.as_deref(), flag(&q.stale), now()), api.relay.stale_secs()))
 }
 
 async fn direct_listing<C: ChainView>(State(api): State<Arc<Api<C>>>, Path(id): Path<B256>) -> Result<Json<monzero_dex_evm::direct_listing::SignedDirectListing>, Failure> {
@@ -349,4 +374,42 @@ async fn cancel_direct<C: ChainView>(
     }
     api.relay.cancel_direct(&signed, now)?;
     Ok(Json(json!({ "id": signed.cancel.id, "cancelled": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy::primitives::Address;
+    use std::collections::BTreeMap;
+
+    /// What an app or relay from before v1.3.13 does with the answer: it takes `listings` and
+    /// reads each entry as a signed offer, refusing unknown fields inside it
+    #[derive(Deserialize)]
+    struct OldListings {
+        listings: Vec<Value>,
+    }
+
+    #[test]
+    fn the_new_fields_sit_beside_the_offers_where_older_apps_skip_them() {
+        #[derive(serde::Serialize, Deserialize, PartialEq, Debug, Clone)]
+        #[serde(deny_unknown_fields)]
+        struct Offer {
+            id: B256,
+        }
+        let (one, two) = (Offer { id: B256::repeat_byte(1) }, Offer { id: B256::repeat_byte(2) });
+        let board = crate::Board {
+            listings: vec![one.clone(), two.clone()],
+            stale: vec![two.id],
+            last_seen: BTreeMap::from([(one.id, 100), (two.id, 5)]),
+            fills: BTreeMap::from([(Address::repeat_byte(7), 3)]),
+        };
+        let v = board_json(board, 1800);
+        let old: OldListings = serde_json::from_value(v.clone()).unwrap();
+        let read: Vec<Offer> = old.listings.into_iter().map(|o| serde_json::from_value(o).unwrap()).collect();
+        assert_eq!(read, [one, two], "the offers are exactly what their makers signed");
+        assert_eq!(v["stale"], json!([B256::repeat_byte(2)]));
+        assert_eq!(v["lastSeen"][B256::repeat_byte(1).to_string()], 100);
+        assert_eq!(v["staleAfterSecs"], 1800);
+        assert_eq!(v["makerFills"][Address::repeat_byte(7).to_string().to_lowercase()], 3);
+    }
 }
