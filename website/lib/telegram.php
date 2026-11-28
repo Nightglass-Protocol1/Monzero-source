@@ -236,9 +236,63 @@ function tgDexOffer(array $l, int $now): ?array {
     return ['coin' => $coin, 'selling' => $selling, 'xmz' => $xmz, 'price' => $price, 'line' => $line];
 }
 
+// The pairs whose finished trades the feed lists: pair => [coin as shown, decimals of its smallest unit]
+const TG_DEX_TRADE_PAIRS = ['ETH/XMZ' => ['ETH', 18], 'BNB/XMZ' => ['BNB', 18], 'SOL/XMZ' => ['SOL', 9], 'USDT/XMZ' => ['USDT', 6], 'USDT-BSC/XMZ' => ['USDT', 18]];
+
+// A hex amount ("0x989680") as a plain decimal with $places decimals, at most $show of them shown
+// ("0.01"). In text, digit by digit: 25 USDT on BNB Smart Chain (18 decimals) is more than an int holds.
+function tgDexHexAmount(string $hex, int $places, int $show = 4): ?string {
+    if (!preg_match('/\A0x[0-9a-f]{1,40}\z/', $hex)) return null;
+    $digits = [0];                                    // decimal digits, lowest first
+    foreach (str_split(substr($hex, 2)) as $h) {
+        $carry = hexdec($h);
+        foreach ($digits as $i => $d) { $v = $d * 16 + $carry; $digits[$i] = $v % 10; $carry = intdiv($v, 10); }
+        while ($carry > 0) { $digits[] = $carry % 10; $carry = intdiv($carry, 10); }
+    }
+    $text = str_pad(ltrim(implode('', array_reverse($digits)), '0'), $places + 1, '0', STR_PAD_LEFT);
+    $whole = substr($text, 0, strlen($text) - $places);
+    $frac = rtrim(substr(substr($text, strlen($text) - $places), 0, $show), '0');
+    if (ltrim($whole, '0') === '' && $frac === '') return ltrim($text, '0') === '' ? null : '<0.' . str_repeat('0', max(0, $show - 1)) . '1';
+    return preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', $whole) . ($frac !== '' ? '.' . $frac : '');
+}
+
+// "5m ago", "3h ago", "2d ago"
+function tgDexAgo(int $seconds): string {
+    if ($seconds < 3600) return max(1, intdiv($seconds, 60)) . 'm ago';
+    if ($seconds < 48 * 3600) return intdiv($seconds, 3600) . 'h ago';
+    return intdiv($seconds, 86400) . 'd ago';
+}
+
+// The last finished trades as the feed shows them, newest first, at most $max lines (none: '').
+// Prints come from the relay, which reads them from the chain: the coin amount of the claim and the
+// XMZ of the maker-signed offer. Main-network XMZ pairs only; a trade two relays both report is
+// listed once (same transaction).
+function tgDexTrades(array $prints, int $now, int $max = 5): string {
+    $trades = []; $seen = [];
+    foreach (array_slice($prints, 0, 5000) as $p) {
+        if (!is_array($p)) continue;
+        $pair = TG_DEX_TRADE_PAIRS[$p['pair'] ?? ''] ?? null;
+        $at = $p['at'] ?? null; $tx = $p['tx'] ?? null;
+        if (!$pair || !isset(TG_DEX_CHAINS[$p['chainId'] ?? 0]) || !is_int($at) || $at <= 0 || $at > $now + 600) continue;
+        if (!is_string($tx) || $tx === '' || strlen($tx) > 120 || isset($seen[$tx])) continue;
+        if (!is_string($p['xmz'] ?? null) || !preg_match('/\A[1-9]\d{0,17}\z/', $p['xmz'])) continue;
+        $coin = is_string($p['value'] ?? null) ? tgDexHexAmount($p['value'], $pair[1]) : null;
+        if ($coin === null) continue;
+        $seen[$tx] = true;
+        $xmz = (int)$p['xmz'];
+        $trades[] = ['at' => $at, 'tx' => $tx,
+            'line' => '✅ ' . tgDexAmount($xmz, 11, $xmz >= 100 * 10 ** 11 ? 0 : 2) . " XMZ for $coin {$pair[0]} · " . tgDexAgo(max(0, $now - $at))];
+    }
+    if (!$trades) return '';
+    usort($trades, static fn($a, $b) => [$b['at'], $a['tx']] <=> [$a['at'], $b['tx']]);
+    $shown = array_slice($trades, 0, $max);
+    return (count($shown) === 1 ? "Last trade\n" : 'Last ' . count($shown) . " trades\n") . implode("\n", array_column($shown, 'line')) . "\n";
+}
+
 // The summary of these open offers, or null when none is one the feed announces. Per coin, XMZ
 // for sale first (cheapest first), then XMZ wanted (best paying first); at most $max lines.
-function tgDexSummary(array $listings, int $now, int $max = 12): ?string {
+// `$prints`: the relay's finished trades; the last five are listed first, above the open offers.
+function tgDexSummary(array $listings, int $now, int $max = 12, array $prints = []): ?string {
     $offers = [];
     foreach (array_slice($listings, 0, 2000) as $signed) {
         $o = is_array($signed) && is_array($signed['listing'] ?? null) ? tgDexOffer($signed['listing'], $now) : null;
@@ -248,7 +302,10 @@ function tgDexSummary(array $listings, int $now, int $max = 12): ?string {
     $order = array_flip(array_column(TG_DEX_CHAINS, 0));
     usort($offers, static fn($a, $b) => [$order[$a['coin']], !$a['selling'], $a['selling'] ? $a['price'] : -$a['price']] <=> [$order[$b['coin']], !$b['selling'], $b['selling'] ? $b['price'] : -$b['price']]);
     $n = count($offers);
-    $text = '📊 Monzero DEX: ' . $n . ($n === 1 ? ' open trade' : ' open trades') . "\n";
+    $trades = tgDexTrades($prints, $now);
+    $open = $n . ($n === 1 ? ' open trade' : ' open trades');
+    // Without finished trades the post is as it always was
+    $text = $trades === '' ? "📊 Monzero DEX: $open\n" : "📊 Monzero DEX\n\n$trades\n📋 $open\n";
     $coin = null;
     foreach (array_slice($offers, 0, $max) as $o) {
         if ($o['coin'] !== $coin) {
@@ -274,7 +331,9 @@ function tgFeedDex(array $config, int $now): bool {
         $data = json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/listings?partial=1', false, $context, 0, 4194304), true);
         if (is_array($data) && is_array($data['listings'] ?? null)) {
             $shown = tgDexAnnounced($data['listings'], tgDexQuietMakers());
-            $text = tgDexSummary($shown, $now);
+            // Its finished trades of the last 30 days (the last five are shown); none if it does not answer
+            $done = json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/prints?since=' . ($now - 30 * 86400), false, $context, 0, 4194304), true);
+            $text = tgDexSummary($shown, $now, 12, is_array($done) && is_array($done['prints'] ?? null) ? $done['prints'] : []);
             $ids = [];
             foreach ($shown as $sl) if (tgDexOffer($sl['listing'], $now)) $ids[] = (string)($sl['listing']['id'] ?? '');
             sort($ids);
