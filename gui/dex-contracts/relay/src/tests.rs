@@ -677,6 +677,37 @@ async fn an_offer_whose_maker_stopped_reading_its_mailbox_is_left_out_until_it_r
 }
 
 #[tokio::test]
+async fn an_offer_copied_from_a_peer_lives_as_long_as_the_peer_sees_its_maker() {
+    // A relay that only copies the offer (a Box, a mesh relay): the maker never reads its mailbox here
+    let r = relay();
+    let maker = PrivateKeySigner::random();
+    fund(&r, maker.address(), 1);
+    r.post(with_mailbox(&maker, 1, 0x11), NOW).await.unwrap();
+    let id = B256::repeat_byte(1);
+    let shown = |at: u64| r.listings(None, true, at).len();
+    // The peer saw the maker a minute ago, round after round: the offer stays
+    let mut t = NOW;
+    while t < NOW + 3 * STALE_SECS {
+        t += 300;
+        r.seen_on_peer(id, t - 60, t);
+        assert_eq!(shown(t), 1);
+    }
+    // The maker left: the peer's time stops moving (or the peer no longer lists the offer)
+    let last = t - 60;
+    r.seen_on_peer(id, last, t + STALE_SECS);
+    assert_eq!(shown(last + STALE_SECS - 1), 1);
+    assert_eq!(shown(last + STALE_SECS), 0, "stale here when it is stale there");
+    // A peer cannot date a maker into the future, nor move a time back
+    r.seen_on_peer(id, u64::MAX, t);
+    assert_eq!(r.listings_board(None, true, true, t).last_seen[&id], t);
+    r.seen_on_peer(id, 5, t);
+    assert_eq!(r.listings_board(None, true, true, t).last_seen[&id], t);
+    // An offer that is not open here is not put on any clock
+    r.seen_on_peer(B256::repeat_byte(9), t, t);
+    assert!(!r.listings_board(None, true, true, t).last_seen.contains_key(&B256::repeat_byte(9)));
+}
+
+#[tokio::test]
 async fn after_a_restart_every_maker_has_a_full_period_again() {
     let r = relay();
     let maker = PrivateKeySigner::random();

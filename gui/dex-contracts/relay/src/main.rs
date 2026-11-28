@@ -178,6 +178,28 @@ async fn fetch<T: serde::de::DeserializeOwned>(client: &Fetcher, url: &str) -> R
 struct Listings {
     /// One by one: a peer may hold offers of a kind this relay does not know
     listings: Vec<serde_json::Value>,
+    /// From v1.3.13: when the peer last saw each listed offer's maker read its mailbox, and after
+    /// how long without that it stops listing an offer. A peer from before has neither.
+    #[serde(default, rename = "lastSeen")]
+    last_seen: std::collections::BTreeMap<B256, u64>,
+    #[serde(default, rename = "staleAfterSecs")]
+    stale_after_secs: Option<u64>,
+}
+
+impl Listings {
+    /// A maker reads its mailbox on the relays it knows, not on every relay that copies its offer.
+    /// So an offer a peer still lists counts as seen here too: when that peer saw its maker (a
+    /// peer that tells), or now (a peer from before v1.3.13, which lists every open offer).
+    fn seen(&self, relay: &Relay<View>, now: u64) {
+        for id in self.listings.iter().filter_map(|v| serde_json::from_value::<B256>(v["listing"]["id"].clone()).ok()) {
+            let at = match (self.stale_after_secs, self.last_seen.get(&id)) {
+                (Some(_), Some(at)) => *at,
+                // A peer with the liveness rule that names no time holds the offer since its own start
+                _ => now,
+            };
+            relay.seen_on_peer(id, at, now);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,20 +238,26 @@ async fn sync(relay: &Relay<View>, client: &Fetcher, peer: &str, mut reads: usiz
     // Offers on Solana come with their makers' signed Solana accounts (a peer that predates them has none)
     let mut accounts: std::collections::HashMap<B256, SignedSolAccount> =
         fetch::<SolAccounts>(client, &format!("{base}/v1/sol-accounts")).await.map(|a| a.accounts).unwrap_or_default().into_iter().take(10000).map(|a| (a.note.id, a)).collect();
-    let listed = fetch::<Listings>(client, &format!("{base}/v1/listings?partial=1")).await?.listings;
+    let listed = fetch::<Listings>(client, &format!("{base}/v1/listings?partial=1")).await?;
+    let seen_there = Listings { listings: listed.listings.clone(), last_seen: listed.last_seen.clone(), stale_after_secs: listed.stale_after_secs };
+    let listed = listed.listings;
     for signed in listed.into_iter().take(2000).filter_map(|v| serde_json::from_value::<SignedListing>(v).ok()) {
         let account = accounts.get(&signed.listing.id).cloned();
         if relay.listing(signed.listing.id).is_none() && relay.post_from_peer(signed, account, now, &mut reads).await == Ok(true) {
             offers += 1;
         }
     }
+    // After the import, so that an offer taken in just now is covered too
+    seen_there.seen(relay, now);
     // Direct offers: a peer from before them has none (the request fails quietly)
     if let Ok(d) = fetch::<Listings>(client, &format!("{base}/v1/direct/listings")).await {
+        let seen_there = Listings { listings: d.listings.clone(), last_seen: d.last_seen.clone(), stale_after_secs: d.stale_after_secs };
         for signed in d.listings.into_iter().take(2000).filter_map(|v| serde_json::from_value::<monzero_dex_evm::direct_listing::SignedDirectListing>(v).ok()) {
             if relay.direct_listing(signed.listing.id).is_none() && relay.post_direct_from_peer(signed, now, &mut reads).await == Ok(true) {
                 offers += 1;
             }
         }
+        seen_there.seen(relay, now);
     }
     if !relay.utxo_networks().is_empty() {
         if let Ok(b) = fetch::<UtxoListings>(client, &format!("{base}/v1/utxo/listings")).await {

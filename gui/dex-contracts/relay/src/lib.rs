@@ -403,6 +403,19 @@ impl<C: ChainView> Relay<C> {
         }
     }
 
+    /// A peer relay lists the offer and saw its maker at `at`: never earlier than what is known
+    /// here, never later than now (a peer cannot keep an offer alive into the future), and only
+    /// for an offer that is open here
+    pub fn seen_on_peer(&self, id: B256, at: u64, now: u64) {
+        if !self.state().active.contains_key(&id) && !self.direct_book().active.contains_key(&id) {
+            return;
+        }
+        let at = at.min(now);
+        let mut seen = self.seen();
+        let known = seen.entry(id).or_insert(at);
+        *known = (*known).max(at);
+    }
+
     /// An offer unknown to the clock (just after a start) is not stale
     fn is_stale(&self, seen: &HashMap<B256, u64>, id: &B256, now: u64) -> bool {
         self.stale_secs != 0 && seen.get(id).is_some_and(|at| at.saturating_add(self.stale_secs) <= now)
