@@ -14,7 +14,7 @@
 //! Each contract must hold the XmzSwap runtime code the app pins. State is saved to
 //! `dataDir/relay.json` every minute and on shutdown.
 //!
-//! Optional: `"staleSecs"` (1800; 0 = off) and `"hideStale"` (true): an offer whose maker has not
+//! Optional: `"staleSecs"` (7200; 0 = off) and `"hideStale"` (true): an offer whose maker has not
 //! read its mailbox here for that long is left out of the lists until it reads again. Per chain
 //! `"minGasPerOffer"`: the least of the chain's coin a maker selling for it holds per open offer.
 
@@ -53,7 +53,8 @@ struct ChainConfig {
     #[serde(default)]
     max_token_value: Option<U256>,
     /// The least of the chain's own coin a maker that sells for it must hold per open offer
-    /// (absent: about one claim's fee on the real networks, see `default_min_gas`; "1": not empty)
+    /// (absent: "not empty", the rule the live apps were released with; `default_min_gas` names
+    /// about one claim's fee on the real networks, for an operator that sets it on purpose)
     #[serde(default)]
     min_gas_per_offer: Option<U256>,
 }
@@ -191,14 +192,7 @@ impl Listings {
     /// So an offer a peer still lists counts as seen here too: when that peer saw its maker (a
     /// peer that tells), or now (a peer from before v1.3.13, which lists every open offer).
     fn seen(&self, relay: &Relay<View>, now: u64) {
-        for id in self.listings.iter().filter_map(|v| serde_json::from_value::<B256>(v["listing"]["id"].clone()).ok()) {
-            let at = match (self.stale_after_secs, self.last_seen.get(&id)) {
-                (Some(_), Some(at)) => *at,
-                // A peer with the liveness rule that names no time holds the offer since its own start
-                _ => now,
-            };
-            relay.seen_on_peer(id, at, now);
-        }
+        relay.seen_in_peer_list(&self.listings, &self.last_seen, self.stale_after_secs.is_some(), now);
     }
 }
 
@@ -376,7 +370,7 @@ async fn main() {
     if config.direct_mainnet {
         eprintln!("direct (coin <-> coin) offers on the main networks: accepted");
     }
-    let min_gas: BTreeMap<u64, U256> = config.chains.iter().map(|c| (c.chain_id, c.min_gas_per_offer.unwrap_or_else(|| monzero_dex_relay::default_min_gas(c.chain_id)))).collect();
+    let min_gas: BTreeMap<u64, U256> = config.chains.iter().map(|c| (c.chain_id, c.min_gas_per_offer.unwrap_or(U256::from(1u64)))).collect();
     let relay = Arc::new(
         Relay::new(rules, chains)
             .with_utxo_networks(config.utxo_networks.clone())
