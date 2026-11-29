@@ -38,12 +38,16 @@ pub const MAIL_SECS: u64 = 2 * 3600;
 pub const MAIL_PER_BOX: usize = 2048;
 /// All mail held at once, in bytes
 pub const MAIL_TOTAL: usize = 256 * 1024 * 1024;
-/// An open offer whose mailbox nobody read for this long is "stale": its maker is not there to
-/// answer a take. A maker's app reads the mailbox of each open offer in turn, one every 20
-/// seconds (a few minutes between two reads at the very worst: many offers, slow nodes); the
-/// liquidity bot reads all of its offers every round. Half an hour is far above both, so a maker
-/// that is online is never counted out. The offer stays stored: the next read makes it live again.
-pub const STALE_SECS: u64 = 30 * 60;
+/// An open offer whose maker read none of its mailboxes for this long is "stale": its maker is not
+/// there to answer a take. The released apps (desktop v1.3.8-v1.3.12, Android 1.1.x, the Monzero
+/// Wallet beta) serve one folder per market every 20 seconds, in turn, and that turn also holds the
+/// maker's takes and, after every rescan of the folders, its expired offers again; a serve that
+/// hangs is cut after 120 s. The liquidity bot serves all of its offers every round, but one round
+/// can take most of an hour when its nodes hang. Two hours is well above the worst of these (and a
+/// read of any of the maker's mailboxes counts, see `polled`), so a maker that is online is never
+/// counted out. It is also how long the relay keeps mail: a take older than that is gone anyway.
+/// The offer stays stored: the next read makes it live again.
+pub const STALE_SECS: u64 = 2 * 3600;
 /// How long a balance read for an offer copied from a peer relay is used again
 pub const BALANCE_CACHE_SECS: u64 = 600;
 /// Signed cancels held for peer relays; of these, at most `MAX_EARLY_CANCELS` for offers not seen here
@@ -391,10 +395,29 @@ impl<C: ChainView> Relay<C> {
         self.cancels.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A mailbox was read: the offers it belongs to have a maker that is there
+    /// A mailbox was read: the maker of the offer it belongs to is there, and so every open offer of
+    /// that maker counts as seen. The apps read their offers' mailboxes in turn, one per market and
+    /// beat, and that turn holds the maker's expired offers too (they come back into it each time
+    /// the app rescans its folders): any one of them shows the app running with its keys unlocked.
+    /// An offer still kept here after it closed or ran out (the archive) names its maker as well.
     pub fn polled(&self, mailbox: B256, now: u64) {
-        let mut ids: Vec<B256> = self.state().active.values().filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.id).collect();
-        ids.extend(self.direct_book().active.values().filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.id));
+        let mut makers: HashSet<Address> = HashSet::new();
+        let mut ids: Vec<B256> = vec![];
+        // One lock at a time (never the offers and the direct book together)
+        let xmz: Vec<(Address, B256)> = {
+            let s = self.state();
+            makers.extend(s.active.values().chain(s.archive.values()).filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.maker));
+            s.active.values().map(|o| (o.listing.maker, o.listing.id)).collect()
+        };
+        let direct: Vec<(Address, B256)> = {
+            let book = self.direct_book();
+            makers.extend(book.active.values().filter(|o| o.listing.mailbox == mailbox).map(|o| o.listing.maker));
+            book.active.values().map(|o| (o.listing.maker, o.listing.id)).collect()
+        };
+        if makers.is_empty() {
+            return;
+        }
+        ids.extend(xmz.into_iter().chain(direct).filter(|(m, _)| makers.contains(m)).map(|(_, id)| id));
         if !ids.is_empty() {
             let mut seen = self.seen();
             for id in ids {
@@ -414,6 +437,22 @@ impl<C: ChainView> Relay<C> {
         let mut seen = self.seen();
         let known = seen.entry(id).or_insert(at);
         *known = (*known).max(at);
+    }
+
+    /// A configured peer relay's answer to `/v1/listings` (or `/v1/direct/listings`): every offer it
+    /// still lists counts as seen here too, when that peer saw its maker (`last_seen`, from a peer
+    /// with the liveness rule), or now: a peer from before v1.3.13 (`peer_has_liveness` false)
+    /// lists every open offer and tells nothing, so while one runs, no offer it lists is counted
+    /// out here (the rule then only works once both relays run it).
+    pub fn seen_in_peer_list(&self, listed: &[serde_json::Value], last_seen: &BTreeMap<B256, u64>, peer_has_liveness: bool, now: u64) {
+        for id in listed.iter().filter_map(|v| serde_json::from_value::<B256>(v["listing"]["id"].clone()).ok()) {
+            let at = match (peer_has_liveness, last_seen.get(&id)) {
+                (true, Some(at)) => *at,
+                // A peer with the liveness rule that names no time holds the offer since its own start
+                _ => now,
+            };
+            self.seen_on_peer(id, at, now);
+        }
     }
 
     /// An offer unknown to the clock (just after a start) is not stale

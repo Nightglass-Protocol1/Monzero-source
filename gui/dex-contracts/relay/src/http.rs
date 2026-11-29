@@ -98,7 +98,7 @@ fn flag(v: &Option<String>) -> bool {
 /// added inside them: apps refuse an offer with a field they do not know), and beside it what the
 /// relay knows: which of them are stale, when each maker was last seen, makers' completed trades.
 /// Apps from before these fields skip them.
-fn board_json<T: serde::Serialize>(b: crate::Board<T>, stale_secs: u64) -> Value {
+pub(crate) fn board_json<T: serde::Serialize>(b: crate::Board<T>, stale_secs: u64) -> Value {
     json!({ "listings": b.listings, "stale": b.stale, "lastSeen": b.last_seen, "staleAfterSecs": stale_secs, "makerFills": b.fills })
 }
 

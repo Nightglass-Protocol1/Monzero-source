@@ -837,8 +837,8 @@ async fn an_offer_copied_from_a_peer_is_dated_by_the_peer_not_by_its_arrival() {
     assert_eq!(r.post_from_peer(with_mailbox(&maker, 1, 0x11), None, NOW, &mut reads).await, Ok(true));
     let id = B256::repeat_byte(1);
     assert!(!r.listings_board(None, true, true, NOW).last_seen.contains_key(&id), "arriving is no sign of its maker");
-    // The peer saw the maker 25 minutes ago: five minutes are left here, not a new half hour
-    r.seen_on_peer(id, NOW - 1500, NOW);
+    // The peer saw the maker a period less five minutes ago: five minutes are left here, not a new period
+    r.seen_on_peer(id, NOW - (STALE_SECS - 300), NOW);
     assert_eq!(r.listings(None, true, NOW + 299).len(), 1);
     assert!(r.listings(None, true, NOW + 300).is_empty());
     // One the sync never dated (it failed half way) gets its period at the next upkeep
@@ -954,4 +954,354 @@ async fn makers_with_completed_trades_are_named_with_the_list() {
     let back = relay();
     back.restore(serde_json::from_slice(&serde_json::to_vec(&r.snapshot()).unwrap()).unwrap());
     assert_eq!(back.listings_board(None, true, false, NOW).fills, BTreeMap::from([(proven.address(), 1)]));
+}
+
+// ---- the live apps of today (v1.3.8-v1.3.12, Android 1.1.x, Monzero Wallet beta, liquidity bot)
+// against the liveness rule, and a rolling upgrade beside a relay from before it
+
+fn word(tag: u8, n: u16) -> B256 {
+    let mut b = [0u8; 32];
+    b[0] = tag;
+    b[30..].copy_from_slice(&n.to_be_bytes());
+    B256::from(b)
+}
+
+/// A month-long offer as the apps post it: its own id and its own mailbox
+fn live_offer(maker: &PrivateKeySigner, n: u16, created: u64, expires: u64) -> SignedListing {
+    let mut l = with_mailbox(maker, 1, 1).listing;
+    l.id = word(0x01, n);
+    l.mailbox = word(0x0b, n);
+    l.created_at = created;
+    l.expires_at = expires;
+    l.sign(maker)
+}
+
+/// What a configured peer relay from v1.3.13 on does every 30 s: the signed cancels, the new
+/// offers, then when it saw each listed offer's maker (main.rs `sync`, without the HTTP)
+async fn sync_from_new(from: &Relay<Mock>, to: &Relay<Mock>, now: u64) {
+    for c in from.cancels() {
+        let _ = to.cancel_from_peer(&c, now);
+    }
+    let v = crate::http::board_json(from.listings_board(None, true, false, now), from.stale_secs());
+    let v: serde_json::Value = serde_json::from_str(&v.to_string()).unwrap();
+    let listed = v["listings"].as_array().unwrap().clone();
+    for signed in listed.iter().filter_map(|o| serde_json::from_value::<SignedListing>(o.clone()).ok()) {
+        if to.listing(signed.listing.id).is_none() {
+            let _ = to.post_from_peer(signed, None, now, &mut 200).await;
+        }
+    }
+    let last_seen: BTreeMap<B256, u64> = serde_json::from_value(v["lastSeen"].clone()).unwrap_or_default();
+    to.seen_in_peer_list(&listed, &last_seen, v.get("staleAfterSecs").is_some(), now);
+}
+
+/// The same from a peer running v1.3.11 / v1.3.12: `{"listings": [...]}`, every open offer
+async fn sync_from_old(from: &Relay<Mock>, to: &Relay<Mock>, now: u64) {
+    let v: serde_json::Value = serde_json::from_str(&serde_json::json!({ "listings": from.listings(None, true, now) }).to_string()).unwrap();
+    let listed = v["listings"].as_array().unwrap().clone();
+    for signed in listed.iter().filter_map(|o| serde_json::from_value::<SignedListing>(o.clone()).ok()) {
+        if to.listing(signed.listing.id).is_none() {
+            let _ = to.post_from_peer(signed, None, now, &mut 200).await;
+        }
+    }
+    let last_seen: BTreeMap<B256, u64> = serde_json::from_value(v["lastSeen"].clone()).unwrap_or_default();
+    to.seen_in_peer_list(&listed, &last_seen, v.get("staleAfterSecs").is_some(), now);
+}
+
+/// What a v1.3.11 relay copying from a peer does: new offers in, nothing else (it has no clock)
+async fn old_relay_copies(from_json: &serde_json::Value, old: &Relay<Mock>, now: u64) {
+    #[derive(serde::Deserialize)]
+    struct OldListings {
+        listings: Vec<serde_json::Value>,
+    }
+    let l: OldListings = serde_json::from_value(from_json.clone()).expect("a v1.3.11 relay reads the new answer");
+    for signed in l.listings.into_iter().filter_map(|o| serde_json::from_value::<SignedListing>(o).ok()) {
+        if old.listing(signed.listing.id).is_none() {
+            let _ = old.post(signed, now).await;
+        }
+    }
+}
+
+fn shown_ids(r: &Relay<Mock>, now: u64) -> HashSet<B256> {
+    r.listings(None, true, now).iter().map(|o| o.listing.id).collect()
+}
+
+/// One folder of the app's trades folder, as `scanFolders` finds it
+#[derive(Clone)]
+struct AppFolder {
+    /// The maker mailbox its serve reads (None: a take of ours, whose mailbox is the taker's)
+    mailbox: Option<B256>,
+    /// Expired: back in the turn after every rescan, out of it again after one serve
+    expired: bool,
+}
+
+#[tokio::test]
+async fn an_online_maker_running_the_released_apps_is_never_counted_out() {
+    // Desktop v1.3.12 (DexEngine m_marketTicker 20 s, EvmMarketJob::step one open folder per
+    // market and beat) and Android 1.1.15 / the beta (DexEngine.java 20 s, DexMarket.step, the
+    // same): every open folder in turn, takes of ours among them, and after every rescan
+    // (start, post, cancel, renew, a part taken) the maker's expired offers again, because
+    // scanFolders never looks at expiresAt. Worst case: every serve runs into the 120 s cut, so
+    // a beat is 140 s; 5 open offers, 3 takes, 60 expired offers still held by the relays and
+    // 80 expired so long ago that no relay knows them, in the worst order. (Counting only reads
+    // of the offer's own mailbox, this maker is counted out for most of an hour after each rescan.)
+    let (a, b) = (relay(), relay());
+    let maker = PrivateKeySigner::random();
+    let end = NOW + 3 * 24 * 3600;
+    let live: Vec<SignedListing> = (0..5).map(|n| live_offer(&maker, n, NOW, NOW + 31 * 24 * 3600)).collect();
+    let archived: Vec<SignedListing> = (100..160).map(|n| live_offer(&maker, n, NOW - 9 * 24 * 3600, NOW - 24 * 3600)).collect();
+    for r in [&a, &b] {
+        fund(r, maker.address(), 1);
+        r.restore(Snapshot { archive: archived.clone(), ..Default::default() });
+        for o in &live {
+            assert_eq!(r.post(o.clone(), NOW).await, Ok(true));
+        }
+        r.prune(NOW);
+    }
+    let mut folders: Vec<AppFolder> = vec![];
+    folders.extend((0..80).map(|n| AppFolder { mailbox: Some(word(0x0f, n)), expired: true }));
+    folders.extend((0..3).map(|_| AppFolder { mailbox: None, expired: false }));
+    folders.extend(archived.iter().map(|o| AppFolder { mailbox: Some(o.listing.mailbox), expired: true }));
+    folders.extend(live.iter().map(|o| AppFolder { mailbox: Some(o.listing.mailbox), expired: false }));
+    let want: HashSet<B256> = live.iter().map(|o| o.listing.id).collect();
+    let mut turn: Vec<AppFolder> = folders.clone();
+    let mut next = 0usize;
+    let (mut t, mut next_serve, mut next_rescan) = (NOW, NOW, NOW + 6 * 3600);
+    while t < end {
+        if t >= next_rescan {
+            turn = folders.clone();
+            next_rescan += 6 * 3600;
+        }
+        if t >= next_serve && !turn.is_empty() {
+            let i = next % turn.len();
+            next += 1;
+            if let Some(mb) = turn[i].mailbox {
+                // The helper reads the mailbox on every relay it knows (relay_client.rs `mail`)
+                a.polled(mb, t);
+                b.polled(mb, t);
+            }
+            if turn[i].expired {
+                turn.remove(i);
+            }
+            next_serve = t + 140;
+        }
+        if t % 30 == 0 {
+            sync_from_new(&a, &b, t).await;
+            sync_from_new(&b, &a, t).await;
+        }
+        if t % 60 == 0 {
+            a.prune(t);
+            b.prune(t);
+            assert_eq!(shown_ids(&a, t), want, "relay a at +{} s", t - NOW);
+            assert_eq!(shown_ids(&b, t), want, "relay b at +{} s", t - NOW);
+        }
+        t += 10;
+    }
+}
+
+#[tokio::test]
+async fn a_maker_that_reads_only_one_relay_stays_listed_on_both() {
+    // One relay is out of reach for the maker's app for hours (its reads there fail): the
+    // configured peer's word keeps the offer listed there
+    let (a, b) = (relay(), relay());
+    let maker = PrivateKeySigner::random();
+    let o = live_offer(&maker, 1, NOW, NOW + 31 * 24 * 3600);
+    for r in [&a, &b] {
+        fund(r, maker.address(), 1);
+        r.post(o.clone(), NOW).await.unwrap();
+    }
+    let mut t = NOW;
+    while t < NOW + 12 * 3600 {
+        if t % 20 == 0 {
+            a.polled(o.listing.mailbox, t);
+        }
+        if t % 30 == 0 {
+            sync_from_new(&a, &b, t).await;
+            sync_from_new(&b, &a, t).await;
+            assert_eq!(b.listings(None, true, t).len(), 1, "+{} s", t - NOW);
+        }
+        t += 10;
+    }
+}
+
+#[tokio::test]
+async fn the_liquidity_bot_stays_listed_through_its_slowest_rounds() {
+    // liquidity_bot.py: open the wallet, wallet_status (up to 300 s), each running trade's status
+    // and tick (150 s + 330 s), three control documents (3 x 20 s), then `serve` for each slot
+    // (150 s cut each), then 30 s of sleep. Five open offers and three trades, everything at its cut.
+    let r = relay();
+    let bot = PrivateKeySigner::random();
+    fund(&r, bot.address(), 1);
+    let offers: Vec<SignedListing> = (0..5).map(|n| live_offer(&bot, n, NOW, NOW + 7 * 24 * 3600)).collect();
+    for o in &offers {
+        r.post(o.clone(), NOW).await.unwrap();
+    }
+    let round = 300 + 3 * (150 + 330) + 60 + 5 * 150 + 30;
+    let mut t = NOW;
+    let mut checks = 0;
+    while t < NOW + 2 * 24 * 3600 {
+        // Each serve reads at the end of its 150 s
+        for (k, o) in offers.iter().enumerate() {
+            let at = t + 300 + 3 * (150 + 330) + 60 + (k as u64 + 1) * 150;
+            r.polled(o.listing.mailbox, at);
+        }
+        t += round;
+        r.prune(t);
+        // Looked at just before the next round's first read: the longest gap
+        let before_next = t + 300 + 3 * (150 + 330) + 60 + 149;
+        assert_eq!(r.listings(None, true, before_next).len(), 5);
+        checks += 1;
+    }
+    assert!(checks > 50);
+}
+
+#[tokio::test]
+async fn a_maker_that_left_is_gone_from_both_relays_within_the_period_and_comes_back_with_its_app() {
+    let (a, b) = (relay(), relay());
+    let (here, gone, taker) = (PrivateKeySigner::random(), PrivateKeySigner::random(), PrivateKeySigner::random());
+    let stays = live_offer(&here, 1, NOW, NOW + 31 * 24 * 3600);
+    let ghost = live_offer(&gone, 2, NOW, NOW + 31 * 24 * 3600);
+    for r in [&a, &b] {
+        fund(r, here.address(), 1);
+        fund(r, gone.address(), 1);
+    }
+    a.post(stays.clone(), NOW).await.unwrap();
+    b.post(ghost.clone(), NOW).await.unwrap();
+    let left_at = NOW + 3600;
+    let mut t = NOW;
+    let mut gone_from = (None, None);
+    while t < NOW + 3 * 24 * 3600 {
+        if t % 20 == 0 {
+            a.polled(stays.listing.mailbox, t);
+            b.polled(stays.listing.mailbox, t);
+            if t < left_at {
+                a.polled(ghost.listing.mailbox, t);
+                b.polled(ghost.listing.mailbox, t);
+            }
+        }
+        if t % 30 == 0 {
+            sync_from_new(&a, &b, t).await;
+            sync_from_new(&b, &a, t).await;
+        }
+        if t % 60 == 0 {
+            a.prune(t);
+            b.prune(t);
+            for (r, g) in [(&a, &mut gone_from.0), (&b, &mut gone_from.1)] {
+                let ids = shown_ids(r, t);
+                assert!(ids.contains(&stays.listing.id), "+{} s", t - NOW);
+                match (*g, ids.contains(&ghost.listing.id)) {
+                    (None, false) => *g = Some(t),
+                    (Some(_), true) => panic!("the offer of the maker that left came back at +{} s", t - NOW),
+                    _ => {}
+                }
+            }
+        }
+        t += 10;
+    }
+    // Hidden on both within the period after the last read (plus a minute of checking)
+    let last_read = left_at - 20;
+    for g in [gone_from.0.unwrap(), gone_from.1.unwrap()] {
+        assert!(g >= last_read + STALE_SECS - 60 && g <= last_read + STALE_SECS + 60, "{}", g - last_read);
+    }
+    // Still held and fetchable by id; a claim against it is still a trade
+    assert!(a.listing(ghost.listing.id).is_some());
+    let tx: TxId = B256::repeat_byte(0x7e).into();
+    a.chains[&1].claims.lock().unwrap().insert(tx.clone(), ClaimLookup::Final { swap: swap_for(&ghost.listing, taker.address()), at: NOW + 3600 });
+    assert_eq!(a.report(1, tx, t).await, Ok(PrintStatus::Recorded));
+    assert_eq!(a.prints(None, 0).len(), 1, "prints are not touched by the rule");
+    // The maker of the other offer opens its app again: its first read shows it everywhere
+    let fresh = live_offer(&gone, 3, NOW, NOW + 31 * 24 * 3600);
+    b.post(fresh.clone(), t).await.unwrap();
+    b.polled(word(0x0b, 3), t);
+    sync_from_new(&b, &a, t).await;
+    assert!(shown_ids(&a, t).contains(&fresh.listing.id));
+}
+
+#[tokio::test]
+async fn a_rolling_upgrade_beside_a_relay_from_before_drops_nothing_and_revives_nothing() {
+    // `a` runs this version; `old` runs v1.3.11 (modelled as a relay with no clock, answering
+    // `{"listings": [...]}` only, copying new offers and nothing else)
+    let a = relay();
+    let old = relay().with_liveness(0, true);
+    let (online, left) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let keep = live_offer(&online, 1, NOW, NOW + 31 * 24 * 3600);
+    let ghost = live_offer(&left, 2, NOW, NOW + 31 * 24 * 3600);
+    let cancelled = live_offer(&online, 3, NOW, NOW + 31 * 24 * 3600);
+    let cancelled_at_a_only = live_offer(&online, 4, NOW, NOW + 31 * 24 * 3600);
+    for r in [&a, &old] {
+        fund(r, online.address(), 1);
+        fund(r, left.address(), 1);
+        for o in [&keep, &ghost, &cancelled, &cancelled_at_a_only] {
+            r.post(o.clone(), NOW).await.unwrap();
+        }
+    }
+    let cancel = |m: &PrivateKeySigner, o: &SignedListing| Cancel { schema: CANCEL_SCHEMA.into(), id: o.listing.id, maker: m.address(), at: NOW }.sign(m);
+    let mut t = NOW;
+    while t < NOW + 6 * 3600 {
+        if t % 20 == 0 {
+            // Apps read on both relays; the old one keeps no record of it
+            a.polled(keep.listing.mailbox, t);
+            if t < NOW + 600 {
+                a.polled(ghost.listing.mailbox, t);
+            }
+        }
+        if t == NOW + 1200 {
+            // A cancel to both (what the apps do), and one that reached only `a`
+            a.cancel(&cancel(&online, &cancelled), t).unwrap();
+            old.cancel(&cancel(&online, &cancelled), t).unwrap();
+            a.cancel(&cancel(&online, &cancelled_at_a_only), t).unwrap();
+        }
+        if t % 30 == 0 {
+            sync_from_old(&old, &a, t).await;
+            let new_answer: serde_json::Value = crate::http::board_json(a.listings_board(None, true, false, t), a.stale_secs());
+            old_relay_copies(&new_answer, &old, t).await;
+            let ids = shown_ids(&a, t);
+            // Nothing of an online maker is dropped; the old relay still lists every open offer,
+            // so the one whose maker left stays listed here too (as before) until it is upgraded
+            assert!(ids.contains(&keep.listing.id) && ids.contains(&ghost.listing.id), "+{} s", t - NOW);
+            if t > NOW + 1200 {
+                assert!(!ids.contains(&cancelled.listing.id));
+                assert!(!ids.contains(&cancelled_at_a_only.listing.id), "a cancelled offer is never taken back from the old relay");
+            }
+        }
+        t += 10;
+    }
+    // As before this version: a cancel that reached only `a` is not known to the old relay
+    assert!(shown_ids(&old, t).contains(&cancelled_at_a_only.listing.id));
+    assert!(!shown_ids(&old, t).contains(&cancelled.listing.id));
+    // Now the old relay is upgraded: the same saved state, read by this version
+    let up = relay();
+    fund(&up, online.address(), 1);
+    fund(&up, left.address(), 1);
+    up.restore(serde_json::from_slice(&serde_json::to_vec(&old.snapshot()).unwrap()).unwrap());
+    up.prune(t);
+    let upgraded_at = t;
+    let mut ghost_gone = None;
+    while t < upgraded_at + 2 * 24 * 3600 {
+        if t % 20 == 0 {
+            a.polled(keep.listing.mailbox, t);
+            up.polled(keep.listing.mailbox, t);
+        }
+        if t % 30 == 0 {
+            sync_from_new(&up, &a, t).await;
+            sync_from_new(&a, &up, t).await;
+            a.prune(t);
+            up.prune(t);
+            for r in [&a, &up] {
+                let ids = shown_ids(r, t);
+                assert!(ids.contains(&keep.listing.id));
+                assert!(!ids.contains(&cancelled.listing.id));
+                if ghost_gone.is_some() {
+                    assert!(!ids.contains(&ghost.listing.id), "no ghost comes back");
+                }
+            }
+            if ghost_gone.is_none() && !shown_ids(&a, t).contains(&ghost.listing.id) && !shown_ids(&up, t).contains(&ghost.listing.id) {
+                ghost_gone = Some(t);
+            }
+        }
+        t += 10;
+    }
+    let g = ghost_gone.expect("the ghost goes once both relays run the rule");
+    assert!(g <= upgraded_at + STALE_SECS + 60, "{} s after the upgrade", g - upgraded_at);
+    // The cancel that reached only `a` now reaches the upgraded relay through /v1/closed
+    assert!(!shown_ids(&up, t).contains(&cancelled_at_a_only.listing.id));
 }
