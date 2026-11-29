@@ -648,7 +648,7 @@
       var notice = document.querySelector(".dex-notice");
       el.classList.add("live");
       el.innerHTML = '<span class="dc-live">🟢 Monzero DEX is live</span>';
-      if (notice) notice.innerHTML = '<strong>Live.</strong> Trade XMZ for ETH, BNB, SOL and USDT from your own wallet: on this page with MetaMask or Phantom, with the Monzero wallet open to run the swap. <strong>Monero (XMR)</strong> trades against BNB, SOL and USDT in the desktop wallet (Linux and Windows, v1.3.8), and XMR/XMZ as two swaps. Small limits per trade while the DEX is new. <a href="/dex/recovery/">How to recover your funds →</a>';
+      if (notice) notice.innerHTML = '<strong>Live.</strong> Trade XMZ for ETH, BNB, SOL and USDT from your own wallet: on a computer on this page with MetaMask or Phantom and the Monzero wallet open to run the swap; on a phone with the Monzero Wallet app, which holds the coins and asks you to confirm each swap. <strong>Monero (XMR)</strong> trades against BNB, SOL and USDT in the desktop wallet (Linux and Windows, v1.3.8), and XMR/XMZ as two swaps. Small limits per trade while the DEX is new. <a href="/dex/recovery/">How to recover your funds →</a>';
     })
     .catch(function () { /* stays "Coming soon" */ });
 })();

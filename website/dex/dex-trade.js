@@ -76,8 +76,16 @@
   function tok() { var c = chain(); return !!(c && c.token); }
   function evmTok() { var c = chain(); return !!(c && c.evmToken); }
   function dec() { return tok() ? chain().token.decimals : evmTok() ? chain().evmToken.decimals : sol() ? 9 : 18; }
-  function own() { return sol() ? "Phantom" : "MetaMask"; }
-  function ownAccount() { return st.link ? (sol() ? st.link.solAccount : st.link.account) || "" : ""; }
+  // The new Android app (Monzero Wallet, org.monzero.app, 0.1.0-beta3 or later) trades from its OWN
+  // wallets: its hello says appWallets. The page then connects no MetaMask or Phantom, pays nothing in
+  // itself, and every swap it asks for is confirmed in the app. Older wallets (desktop, Android
+  // 1.1.x) answer without it and work as before.
+  function appMode() { return !!(st.link ? st.link.app : st.appFound); }
+  function own() { return appMode() ? "your wallet in the app" : sol() ? "Phantom" : "MetaMask"; }
+  function ownAccount() { return st.link ? (st.link.app ? "app" : (sol() ? st.link.solAccount : st.link.account) || "") : ""; }
+  // Opens the app when it is installed, else the download page (Chrome on Android follows the fallback)
+  var APP_LINK = "intent://dex#Intent;scheme=monzero-dex;package=org.monzero.app;S.browser_fallback_url=" + encodeURIComponent("https://monzero.org/download/#android-beta") + ";end";
+  var APP_GET = "/download/#android-beta";
   function payIn() { var w = st.status.wallet; return sol() ? w.solTradeAccount : w.tradeAccount; }
   function txLink(id) { var c = chain(); return c.tx + esc(id) + (c.txEnd || ""); }
   function hex(v) { return "0x" + v.toString(16); }
@@ -105,9 +113,15 @@
   function findWallets() {
     return Promise.all(PORTS.map(function (p) {
       return wallet(p, "/v1/hello", "GET", null, st.link && st.link.port === p ? st.link.token : null)
-        .then(function (r) { return r && r.app === "monzero-wallet" ? { port: p, connected: !!r.connected } : null; })
+        .then(function (r) { return r && r.app === "monzero-wallet" ? { port: p, connected: !!r.connected, app: !!r.appWallets } : null; })
         .catch(function () { return null; });
-    })).then(function (all) { return all.filter(Boolean); });
+    })).then(function (all) {
+      all = all.filter(Boolean);
+      // The app with its own wallets first: on a phone it is the one to use
+      all.sort(function (a, b) { return (b.app ? 1 : 0) - (a.app ? 1 : 0); });
+      st.appFound = all.length > 0 && all[0].app;
+      return all;
+    });
   }
 
   // ---- a Solana wallet in the browser (Phantom) and the cluster
@@ -376,14 +390,19 @@
     try { if (window.Notification && Notification.permission === "default") Notification.requestPermission(); } catch (e) {}
     if (st.busy) return;
     st.busy = "connect"; st.error = "";
-    var port;
+    var port, isApp = false;
     // The user's own wallet for this coin; the other one, if connected before, stays connected
     var mine = { account: (st.link && st.link.account) || "", solAccount: (st.link && st.link.solAccount) || "" };
-    var asked = sol()
-      ? solProvider().connect().then(function (r) { mine.solAccount = r.publicKey.toString(); })
-      : eth("eth_requestAccounts").then(function (a) { st.account = a[0]; mine.account = a[0]; });
-    asked.then(function () {
-      return findWallets();
+    // The wallet first: the app with its own wallets needs no MetaMask or Phantom at all
+    findWallets().then(function (found) {
+      if (found.length && found[0].app) { isApp = true; mine = {}; return found; }
+      var provider = sol() ? solProvider() : window.ethereum;
+      if (!provider) throw new Error(PHONE
+        ? "The Monzero Wallet app did not answer on this phone. Open the app, tap Swap, and switch on \"Use with the DEX web page\"; then try again. If your browser asks whether this site may reach apps on your device, allow it."
+        : "This browser has no " + own() + ".");
+      return (sol()
+        ? provider.connect().then(function (r) { mine.solAccount = r.publicKey.toString(); })
+        : eth("eth_requestAccounts").then(function (a) { st.account = a[0]; mine.account = a[0]; })).then(function () { return found; });
     }).then(function (found) {
       if (!found.length) throw new Error(dev("No Monzero wallet answered on this computer. Open your wallet (the version with the DEX) and try again. ",
         "No Monzero wallet answered on this phone. Open the Monzero wallet app, open a wallet, choose \"Trade on the DEX\" in its menu and turn the DEX link on; then try again. ") +
@@ -404,7 +423,9 @@
       }
       return poll();
     }).then(function (token) {
-      st.link = { port: port, token: token, account: mine.account, solAccount: mine.solAccount }; saveLink();
+      st.link = isApp ? { port: port, token: token, app: true, account: "", solAccount: "" }
+        : { port: port, token: token, account: mine.account, solAccount: mine.solAccount };
+      saveLink();
       st.pairing = null; st.busy = ""; st.note = ""; refresh();
     }).catch(function (e) { st.pairing = null; fail(e); });
   }
@@ -418,7 +439,7 @@
     if (!st.link) { render(); return Promise.resolve(); }
     return api("/v1/status").then(function (s) {
       if (!s.ok) { st.link = null; st.status = null; saveLink(); }
-      else st.status = s;
+      else { st.status = s; askedAnswer(s); }
       render();
     }).catch(function () { st.status = null; render(); });
   }
@@ -441,13 +462,14 @@
   function xmzNeeded(atoms) { var extra = atoms / 100n, least = xm() ? 500000000n : 100000000000n; return atoms + (extra > least ? extra : least); }
   function checks(owner, valueWei, xmzAtoms) {
     var s = st.status, lim = st.limits[st.coin];
+    if (appMode() && (!s || !s.wallet.keysReady)) return "Swap is not set up in the Monzero Wallet app yet. Open the app, tap Swap and follow it; then try again.";
     if (!s || !s.wallet.keysReady) return "Your trading keys are locked. Press Unlock here; your Monzero wallet asks for your trading password.";
     if (s.trade && s.trade.configured && !(s.trade.snapshot && s.trade.snapshot.done)) return "A trade is already running. It has to finish first.";
     if (chain().control && (!lim || !lim.open)) return "Trading " + st.coin + " is not open right now.";
     // A Monero trade moves no XMZ: only the coin's limit applies
     if (lim && lim.open && (valueWei > lim.coin || (!xm() && xmzAtoms > lim.xmz)))
       return "Above the limit while the DEX is new: at most " + fromUnits(lim.coin, dec(), 6) + " " + st.coin + (xm() ? "" : " and " + fromUnits(lim.xmz, 11, 2) + " XMZ") + " per trade.";
-    if (!owner) {
+    if (!owner && !appMode()) {
       if (xm() && pw(s).state !== "ready") return "Your Monero trading wallet is still starting. Try again in a minute.";
       var unlocked = toUnits(String(pw(s).unlocked || "0"), PL()) || 0n, wanted = xmzNeeded(xmzAtoms);
       if (unlocked < wanted) return "Your " + (xm() ? "Monero " : "") + "trading wallet needs " + fromUnits(wanted, PL(), 4) + " " + TK() + " unlocked (the amount plus a little for the network fee); it has " + fromUnits(unlocked, PL(), 4) +
@@ -544,6 +566,7 @@
     }
     var why = checks(owner, value, xmz);
     if (why) return fail(new Error(why));
+    if (appMode()) return takeInApp(id, typed ? fromUnits(xmz, PL()) : "");
     st.busy = "take"; say("Preparing…");
     fundFor(owner, value).then(function () {
       say("Asking the wallet to take the offer…");
@@ -553,6 +576,27 @@
       st.busy = "";
       say("Offer taken. Waiting for the other side to answer; then the wallet asks you to approve the trade.");
     }).catch(fail);
+  }
+  // With the app (its own wallets): the page only asks. The app shows the swap, the user confirms it
+  // there with the PIN, and the app pays from its wallet; what the swap brings goes to its wallets.
+  function takeInApp(id, xmz) {
+    st.busy = "take"; say("Asking the Monzero Wallet app…");
+    api("/v1/refresh", { pair: st.coin + "/" + TK() }).then(untilIdle).then(function () {
+      return api("/v1/take", xmz ? { id: id, xmz: xmz } : { id: id });
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.message || (r.error === "wait a moment" ? "One moment, then try again." : "The app could not take this offer now."));
+      st.busy = ""; st.asked = r.ask || "";
+      say("Now confirm in the Monzero Wallet app: open it and tap Swap. It shows this swap and the wallets that pay and receive; nothing moves before you confirm there with your PIN.");
+    }).catch(fail);
+  }
+  // The answer given in the app to what this page asked
+  function askedAnswer(s) {
+    var a = s && s.ask;
+    if (!st.asked || !a || a.id !== st.asked || a.state === "pending") return;
+    st.asked = "";
+    if (a.state === "accepted") say("Accepted in the app. It pays from your wallet after your PIN; the trade shows here once the other side has answered.");
+    else if (a.state === "refused") { st.note = ""; st.error = "You refused this swap in the app. Nothing was sent."; }
+    else { st.note = ""; st.error = "The app did not get an answer in time. Nothing was sent; try again."; }
   }
   // Things only the wallet may do (password, moving XMZ): the page asks it to show its own screen
   function ask(path, body, told) {
@@ -663,7 +707,12 @@
     if (st.stageKey !== key) { st.stageKey = key; st.stageSince = Date.now(); }
     var mins = Math.floor((Date.now() - st.stageSince) / 60000);
     return '<ol class="tp-track">' + list.map(function (x, i) {
-      var cls = i < now ? "done" : i === now ? "now" : "next", text = esc(x.text.replace("%COIN%", st.coin).replace(/XMZ/g, TK())), more = "";
+      var words = x.text.replace("%COIN%", st.coin).replace(/XMZ/g, TK());
+      // With the app: it confirmed the swap itself, and what arrives goes on to the app's wallets
+      if (appMode()) words = words.replace("Approve the trade in your Monzero wallet", "You confirmed the swap in the app")
+        .replace("arrives in your trading wallet", "arrives and is sent on to your XMZ wallet in the app").replace("sent to your own wallet", "sent to your wallet in the app")
+        .replace("the wallet then asks you to approve", "the app goes on by itself");
+      var cls = i < now ? "done" : i === now ? "now" : "next", text = esc(words), more = "";
       if (i === now && !t.awaitingApproval && x.wait) more = '<span class="tp-wait">' + esc(counted(s) || x.wait.replace(/XMZ/g, TK())) + (mins >= 1 ? " · " + mins + " min so far" : "") + "</span>";
       if (i === now && t.awaitingApproval) more = '<span class="tp-wait">waiting for you: look at your Monzero wallet</span>';
       return '<li class="' + cls + '"><span class="tp-dot" aria-hidden="true">' + (i < now ? "✓" : i === now ? "●" : "○") + "</span><span>" + text + more + "</span></li>";
@@ -677,13 +726,16 @@
     var coinAmt = o.value ? fromUnits(BigInt(o.value), dec(), 8) + " " + st.coin : "", xmzAmt = o.xmzAmount != null ? fromUnits(BigInt(o.xmzAmount), pp, 6) + " " + priv : "";
     h += '<p class="tp-terms">' + (buying ? "You pay <strong>" + esc(coinAmt) + "</strong> · you receive <strong>" + esc(xmzAmt) + "</strong>"
       : "You pay <strong>" + esc(xmzAmt) + "</strong> · you receive <strong>" + esc(coinAmt) + "</strong>") + "</p>";
-    if (t.awaitingApproval) h += '<p class="tp-act">' + dev("Approve this trade in your Monzero wallet.", "Approve this trade in your Monzero wallet: tap its notification on this phone.") + ' The wallet shows the amounts it holds; check them there.</p>';
+    if (t.awaitingApproval && appMode()) h += '<p class="tp-act">Approve this trade in the Monzero Wallet app: open it and tap Swap.</p>';
+    else if (t.awaitingApproval) h += '<p class="tp-act">' + dev("Approve this trade in your Monzero wallet.", "Approve this trade in your Monzero wallet: tap its notification on this phone.") + ' The wallet shows the amounts it holds; check them there.</p>';
     else h += '<p class="tp-stage">' + esc((STAGE[s.stage] || s.stage || "Starting…").replace(/XMZ/g, priv)) + "</p>";
     h += stepsHTML(t);
     if (t.startRefusal) h += '<p class="tp-err">' + esc(t.startRefusal) + "</p>";
     if (t.error) h += '<p class="tp-err">' + esc(t.error) + "</p>";
     var need = t.awaitingFunding || {};
-    if (need.missingWei) h += '<p class="tp-act">The trade account needs ' + esc(fromUnits(BigInt(need.missingWei), dec(), 8)) + " " + st.coin +
+    if (need.missingWei && appMode()) h += '<p class="tp-act">The trade needs ' + esc(fromUnits(BigInt(need.missingWei), dec(), 8)) + " " + st.coin +
+      " more for network fees. Open the Monzero Wallet app, Swap: it shows what to do.</p>";
+    else if (need.missingWei) h += '<p class="tp-act">The trade account needs ' + esc(fromUnits(BigInt(need.missingWei), dec(), 8)) + " " + st.coin +
       ' more for network fees.</p><button class="button primary" type="button" data-act="topup">Send it from ' + own() + "</button>";
     var txs = s.evmTxs || {}, links = [];
     Object.keys(txs).forEach(function (k) { (txs[k] || []).forEach(function (x) { links.push('<a href="' + txLink(x) + '" rel="noopener" target="_blank">' + esc(k.replace("_", " ")) + "</a>"); }); });
@@ -692,7 +744,10 @@
     if (s.done) {
       if (t.payout && t.payout.tx) h += '<p class="tp-note">' + esc(fromUnits(BigInt(t.payout.amountWei), dec(), 8)) + " " + st.coin + " went back to " + esc(short(t.payout.to)) + ".</p>";
       else if (t.payout && t.payout.sent === false) h += '<p class="tp-note">Nothing was left in the trade account to send back to ' + own() + ".</p>";
-      if (buying && s.stage === "Done(Swapped)") h += priv === "XMR"
+      if (appMode()) h += '<p class="tp-note">' + (s.stage === "Done(Swapped)"
+        ? (buying ? "The app sends your XMZ to your XMZ wallet by itself, about 20 minutes after the swap (it has to unlock first)." : "The app sends your " + esc(st.coin) + " to your wallet in the app by itself.")
+        : "The app sends what was refunded back to your wallet by itself.") + "</p>";
+      else if (buying && s.stage === "Done(Swapped)") h += priv === "XMR"
         ? '<p class="tp-note">Your XMR is in your Monero trading wallet, ready for the next trade. ' +
           '<button class="tp-link" type="button" data-act="xmr-out">Send it to my Cake Wallet</button></p>'
         : '<p class="tp-note">Your XMZ is in your trading wallet, ready for the next trade. ' +
@@ -701,7 +756,7 @@
     } else if (!s.approved && (s.stage === "Start" || s.stage === "WaitingForEvmLock")) {
       // Nothing of yours is locked before you approve: the trade can simply be dropped
       h += '<p class="tp-note">Nothing of yours is locked yet. Changed your mind? <button class="tp-link" type="button" data-act="abandon">Cancel this trade</button></p>';
-    } else h += '<p class="tp-note">' + dev("Keep the wallet open", "Keep the wallet's DEX link on and the phone connected") + ' until this finishes. If the other side stops, your funds are returned after the time limit.</p>';
+    } else h += '<p class="tp-note">' + (appMode() ? "Keep the Monzero Wallet app installed and the phone online" : dev("Keep the wallet open", "Keep the wallet's DEX link on and the phone connected")) + ' until this finishes. If the other side stops, your funds are returned after the time limit.</p>';
     return '<div class="tp-trade">' + h + "</div>";
   }
   // XMZ that reached the trading wallet but is not usable yet (10 blocks after it arrives)
@@ -744,7 +799,7 @@
     });
     rows.sort(function (a, b) { return st.side === "buy" ? (a.price < b.price ? -1 : 1) : (a.price > b.price ? -1 : 1); });
     var older = hidden ? '<p class="tp-note">' + hidden + (hidden === 1 ? " offer" : " offers") + " can be taken in parts; update your Monzero wallet to take " + (hidden === 1 ? "it" : "them") + ".</p>" : "";
-    if (!rows.length) return '<p class="tp-note">No offers to take right now. Post your own below.</p>' + older;
+    if (!rows.length) return '<p class="tp-note">No offers to take right now.' + (appMode() ? "" : " Post your own below.") + "</p>" + older;
     return '<ul class="tp-offers">' + rows.slice(0, 6).map(function (r) {
       // A partial offer: any amount from its smallest part, typed here (empty takes all of it)
       var part = r.min == null ? "" : '<input class="tp-part" id="tp-part-' + esc(r.id) + '" data-id="' + esc(r.id) + '" inputmode="decimal" autocomplete="off" placeholder="all" aria-label="' + TK() + ' to ' +
@@ -771,20 +826,53 @@
     if (hrs > 24) h += '<p class="tp-note">Open until ' + esc(new Date(Date.now() + hrs * 3600000).toLocaleString()) + ". Keep your Monzero wallet running when you can: a taker is answered only while it runs.</p>";
     return h;
   }
+  // What the app's own wallets hold, as the app tells it (names and balances; XMZ only while that wallet is open in the app)
+  function appFactsHTML(s, c) {
+    var aw = s.appWallets || {}, net = sol() ? "SOL" : (c.id === 56 || c.id === 97 || evmTok()) ? "BNB" : "ETH", x = aw.XMZ, o = aw[net];
+    function line(label, wl, unit) {
+      if (!wl) return "<li><span>" + label + "</span><strong>no wallet in the app yet</strong></li>";
+      // XMZ: the balance the app last saw; other networks: read by the app from the chain, per coin
+      var bal = wl.balances ? wl.balances[st.coin] : wl.balance;
+      return "<li><span>" + label + "</span><strong>" + esc(wl.name || "") + (bal ? " · " + esc(bal) + " " + unit + (wl.old ? " (when last open)" : "") : "") + "</strong></li>";
+    }
+    return '<ul class="relay-facts"><li><span>Monzero Wallet app</span><strong>connected</strong></li>' +
+      line("XMZ wallet", x, "XMZ") + line(esc(st.coin) + " wallet", o || null, st.coin === "USDT-BSC" ? "USDT" : st.coin) +
+      "<li><span>Network</span><strong>" + esc(c.name) + "</strong></li></ul>" +
+      (o ? "" : '<p class="tp-note">Open the app, tap Swap and pick ' + esc(st.coin) + " there: it tells you which wallet is missing and can create it.</p>");
+  }
   function render() {
     var h = "", c = chain();
     if (xm() && (!PHONE || (st.link && st.status && !canXmr()))) {
       // Monero pairs: in the desktop wallet (Linux and Windows, v1.3.8) they run in its Exchange; on a
       // phone, the Monzero app trades them through this page once it has Monero's wallet program
-      h = PHONE ? '<p class="pro-order-lede">Your Monzero wallet app does not trade Monero pairs yet. Update it to the newest version (it adds a Monero trading wallet), then connect again.</p>' +
+      h = PHONE && appMode() ? '<p class="pro-order-lede">Monero (XMR) pairs are not in the Monzero Wallet app yet. Trade them in the Monzero desktop wallet (Linux or Windows): open <em>Exchange</em> and pick the XMR pair.</p>' +
+        '<div class="swap-reveal-cta"><a class="button secondary" href="/download/">Get the desktop wallet</a></div>'
+        : PHONE ? '<p class="pro-order-lede">Your Monzero wallet app does not trade Monero pairs yet. Update it to the newest version (it adds a Monero trading wallet), then connect again.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/#android">Update the app</a></div>' : '<p class="pro-order-lede">Trade XMR for ' + esc(st.coin === "USDT-BSC" ? "USDT (BNB Chain)" : st.coin === "USDT" ? "USDT (Solana)" : st.coin) +
         ' in the <strong>Monzero wallet</strong> for Linux or Windows (v1.3.8 or later): open <em>Exchange</em> and pick the XMR pair. The wallet runs Monero\'s own wallet program for the XMR side; nobody holds your coins.</p>' +
         '<p class="tp-note">On a computer, Monero pairs are traded in the wallet itself; on a phone, from this page with the Monzero app. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="/swaps/">How swaps work</a></div>';
     } else if (!c) {
-      h = '<p class="pro-order-lede">Pick ETH, BNB or SOL to trade from this page with MetaMask or Phantom.</p>' +
-        '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the app</a></div>';
-    } else if (sol() ? !solProvider() : !window.ethereum) {
+      h = '<p class="pro-order-lede">Pick ETH, BNB or SOL to trade from this page' + (PHONE ? " with the Monzero Wallet app." : " with MetaMask or Phantom.") + '</p>' +
+        '<div class="swap-reveal-cta"><a class="button primary" href="' + (PHONE ? APP_GET : "/download/") + '">Get the app</a></div>';
+    } else if (PHONE && !st.pairing && !(st.link && st.status) && (st.appFound || !(sol() ? solProvider() : window.ethereum))) {
+      // A phone: the Monzero Wallet app is the wallet. It holds the coins, shows every swap and runs it;
+      // this page is the order book. No MetaMask, no Phantom.
+      var looking = st.found === undefined || st.found === null;
+      h = '<p class="pro-order-lede">On a phone, trade ' + st.coin + ' for ' + TK() + ' with the <strong>Monzero Wallet app</strong>. It pays from your wallets in the app, asks you to confirm each swap there, and what you get arrives in the app. Nobody holds your coins.</p>' +
+        '<ol class="tp-steps"><li>Open the Monzero Wallet app, tap <strong>Swap</strong>, and switch on <strong>Use with the DEX web page</strong>.</li>' +
+        '<li>Come back here and press Connect. The app shows a code: accept it there if it is the one shown here.</li>' +
+        '<li>Pick an offer here. The app shows the swap; confirm it there with your PIN.</li></ol>' +
+        '<p class="tp-note" id="tp-app-state">' + (st.appFound ? "The Monzero Wallet app answered on this phone." : looking ? "Looking for the Monzero Wallet app on this phone…"
+          : "The Monzero Wallet app is not answering: it is not installed, or Swap's \"Use with the DEX web page\" switch is off.") + '</p>' +
+        '<div class="swap-reveal-cta">' + (st.appFound
+          ? '<button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + '>' + (st.link ? "Reconnect the app" : "Connect the app") + '</button>'
+          : '<a class="button primary" href="' + esc(APP_LINK) + '" rel="noopener">Open the app</a><a class="button secondary" href="' + APP_GET + '">Get the app</a>') + '</div>' +
+        (st.appFound ? "" : '<p class="tp-note">Still on the earlier Monzero wallet app (1.1.x)? It works as before from inside MetaMask or Phantom: <a href="' +
+          esc(sol() ? "https://phantom.app/ul/browse/" + encodeURIComponent(location.href) + "?ref=" + encodeURIComponent(location.origin) : "https://link.metamask.io/dapp/" + location.host + location.pathname + location.search + location.hash) +
+          '" rel="noopener">open this page in ' + (sol() ? "Phantom" : "MetaMask") + '</a>.</p>');
+      if (st.found === undefined) { st.found = null; findWallets().then(function (f) { st.found = f.length > 0; render(); if (!st.appFound) setTimeout(function () { if (!st.appFound && !st.link) { st.found = undefined; render(); } }, 6000); }); }
+    } else if (!appMode() && (sol() ? !solProvider() : !window.ethereum)) {
       if (PHONE) {
         // A phone browser has no MetaMask or Phantom inside it: the page has to be opened in that app's own browser
         var here = location.host + location.pathname + location.search + location.hash;
@@ -803,6 +891,8 @@
           '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="' +
           (sol() ? "https://phantom.com/download" : "https://metamask.io/download/") + '" rel="noopener">Get ' + own() + "</a></div>";
       }
+    } else if (st.pairing && appMode()) {
+      h = '<p class="pro-order-lede">Open the Monzero Wallet app and tap Swap. Connect there if it shows this code:</p><p class="tp-code">' + esc(st.pairing.code) + "</p>";
     } else if (st.pairing) {
       h = '<p class="pro-order-lede">' + LOOK + '. Accept the connection there if it shows this code:</p><p class="tp-code">' + esc(st.pairing.code) + "</p>";
     } else if (st.link && st.status && !ownAccount()) {
@@ -818,6 +908,8 @@
         '<div class="swap-reveal-cta"><button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + ">" + (st.link ? "Reconnect" : "Connect " + own() + " and wallet") + '</button><a class="button secondary" href="/download/' + dev("", "#android") + '">Get the wallet</a></div>';
     } else {
       var s = st.status, w = s.wallet, t = s.trade || {}, m = mkt(s) || {}, xw = pw(s);
+      if (appMode()) h += appFactsHTML(s, c);
+      else
       // The wallet holding this pair's private coin: the XMZ trading wallet, or the Monero one (in and out through Cake Wallet)
       h += '<ul class="relay-facts"><li><span>' + (xm() ? "Monero wallet" : "Wallet") + '</span><strong>connected · ' +
         (xm() && xw.state !== "ready" ? "starting…" : esc(String(xw.unlocked || "0")) + " " + TK() + " ready") + "</strong>" + arrivingHTML(xw) +
@@ -828,7 +920,8 @@
       if (!sol() && st.account && s.account && st.account.toLowerCase() !== s.account.toLowerCase())
         h += '<p class="tp-err">MetaMask is now on another account. Proceeds still go to ' + esc(short(s.account)) + ", the account you accepted in the wallet. Disconnect and connect again to change it.</p>";
       var live = t.configured && t.tradeId && st.dismissed !== t.tradeId;
-      if (!w.keysReady) h += '<p class="tp-act">' + (w.keysBusy ? "Your wallet is unlocking your trading keys…" : w.keysExist ? "Your trading keys are locked. Your Monzero wallet asks for your trading password."
+      if (!w.keysReady && appMode()) h += '<p class="tp-act">Swap is not set up in the Monzero Wallet app yet. Open the app, tap Swap and follow it.</p>';
+      else if (!w.keysReady) h += '<p class="tp-act">' + (w.keysBusy ? "Your wallet is unlocking your trading keys…" : w.keysExist ? "Your trading keys are locked. Your Monzero wallet asks for your trading password."
         : "One more step: your Monzero wallet asks you to choose a trading password.") + '</p>' +
         (w.keysBusy ? "" : '<button class="button primary" type="button" data-act="unlock">' + (w.keysExist ? "Unlock in the wallet" : "Set it up in the wallet") + "</button>");
       else if (live) h += tradeHTML(t);
@@ -838,7 +931,8 @@
         h += '<div class="tp-side" role="group"><button type="button" data-act="side" data-side="buy" class="' + (st.side === "buy" ? "on" : "") + '">Buy ' + TK() + '</button>' +
           '<button type="button" data-act="side" data-side="sell" class="' + (st.side === "sell" ? "on" : "") + '">Sell ' + TK() + '</button></div>';
         h += "<h3>Take an offer</h3>" + offersHTML();
-        h += "<h3>Or post your own</h3>" + '<div class="tp-form"><label>' + TK() + '<input id="tp-xmz" inputmode="decimal" autocomplete="off" value="' + esc(st.form.xmz) + '"></label>' +
+        if (appMode()) h += '<p class="tp-note">Posting your own offers is done in the Monzero desktop wallet for now; with the app you take offers.</p>';
+        else h += "<h3>Or post your own</h3>" + '<div class="tp-form"><label>' + TK() + '<input id="tp-xmz" inputmode="decimal" autocomplete="off" value="' + esc(st.form.xmz) + '"></label>' +
           "<label>Price (" + st.coin + " per " + TK() + ')<input id="tp-price" inputmode="decimal" autocomplete="off" value="' + esc(st.form.price) + '"></label>' +
           (canPart() ? '<label>Smallest part (' + TK() + ', optional)<input id="tp-min" inputmode="decimal" autocomplete="off" placeholder="whole offer only" value="' + esc(st.form.min) + '"></label></div>' +
           '<p class="tp-note">With a smallest part, others can take any amount from it up to the whole offer; what is left stays on offer at your price.</p>' : "</div>") +
@@ -859,7 +953,7 @@
             (canRenew() ? '<button class="button secondary" type="button" data-act="renew" data-on="' + (x.renew ? "0" : "1") + '" data-folder="' + esc(x.folder) + '">' + (x.renew ? "Stop renewing" : "Keep open") + "</button>" : "") +
             '<button class="button secondary" type="button" data-act="cancel" data-folder="' + esc(x.folder) + '">Cancel</button></li>';
         }).join("") + "</ul>";
-        else h += '<p class="tp-note">Paid in ' + st.coin + ' you no longer need? <button class="tp-link" type="button" data-act="return">Send it back to ' + own() + '</button></p>';
+        else if (!appMode()) h += '<p class="tp-note">Paid in ' + st.coin + ' you no longer need? <button class="tp-link" type="button" data-act="return">Send it back to ' + own() + '</button></p>';
       }
       h += '<p class="tp-note"><button class="tp-link" type="button" data-act="disconnect">Disconnect this page</button></p>';
     }
