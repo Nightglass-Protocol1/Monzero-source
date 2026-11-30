@@ -201,7 +201,7 @@
       if (!s.window.accept(m.seq)) return;
       s.heard = s.now();
       if (msg.t === "pair") {
-        if (msg.state === "accepted" && s.state === "answered") { s.started = s.now(); s.set("connected"); }
+        if (msg.state === "accepted" && s.state === "answered") { s.started = s.lastSent = s.now(); s.set("connected"); }
         else if (msg.state === "refused") s.set("refused", "The connection was refused in the app.");
       } else if (msg.t === "status" && s.state === "connected" && msg.body) { s.status = msg.body; s.emit(); }
       else if (msg.t === "res" && s.pending[msg.id]) { var p = s.pending[msg.id]; delete s.pending[msg.id]; p.ok(msg.body || {}); }
