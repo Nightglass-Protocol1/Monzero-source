@@ -50,7 +50,8 @@ public class RestoreHeight {
         // Every entry must be at or below the real height; too low only costs scan time.
         blockheight.put("2026-08-01", 0L);
         blockheight.put("2026-09-01", 0L);
-        blockheight.put("2026-10-01", 1946L);
+        // 2026-10-01 is really 1917 (read again from a synced node on 2026-11-30; 1946 was 29 too high)
+        blockheight.put("2026-10-01", 1900L);
     }
 
     public long getHeight(String date) {
