@@ -740,7 +740,7 @@ function tgCheckAll(int $now, bool $force = false): int {
     if (!$force && $now - $last < TG_CHECK_SECONDS) return 0;
     $db->prepare("INSERT INTO meta (key, value) VALUES ('checked_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")->execute([(string)$now]);
     try { tgFeedPool($config, $now); } catch (Throwable $e) { error_log('Monzero telegram feed: ' . $e->getMessage()); }
-    try { tgFeedDex($config, $now); } catch (Throwable $e) { error_log('Monzero telegram DEX feed: ' . $e->getMessage()); }
+    // The automatic DEX post (open offers + last trades) is off at the owner's request (2026-11-30); /dex still answers.
     $pool = [];
     $sent = 0;
     $started = microtime(true);
