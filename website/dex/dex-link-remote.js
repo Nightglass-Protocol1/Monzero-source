@@ -205,7 +205,7 @@
         else if (msg.state === "refused") s.set("refused", "The connection was refused in the app.");
       } else if (msg.t === "status" && s.state === "connected" && msg.body) { s.status = msg.body; s.emit(); }
       else if (msg.t === "res" && s.pending[msg.id]) { var p = s.pending[msg.id]; delete s.pending[msg.id]; p.ok(msg.body || {}); }
-      else if (msg.t === "bye") s.set("ended", msg.why || "The app ended the link.");
+      else if (msg.t === "bye") { s.why = String(msg.why || ""); s.set("ended", "The link was ended in the Monzero Wallet app."); }
     });
   };
   Session.prototype.send = function (msg) {

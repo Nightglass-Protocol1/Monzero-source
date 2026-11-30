@@ -158,8 +158,9 @@ const wait = ms => new Promise(r => setTimeout(r, ms || 20));
     net.boxes[app.boxes.toPage].push({ at: s.cursor, sealed: "0x" + T.hex(forged) }); await s.poll();
     eq(s.status.n, 2, "forged: a letter sealed with another key is ignored");
     // bye from the app ends the session
-    await app.post(3, { t: "bye" }); net.tick(); await s.poll();
+    await app.post(3, { t: "bye", why: "app" }); net.tick(); await s.poll();
     eq(s.state, "ended", "bye: the app ended the link");
+    eq(s.error, "The link was ended in the Monzero Wallet app.", "bye: said in words, not the app's reason code");
     await s.call("/v1/take", { id: "y" }).then(() => assert.fail("after bye"), () => passed++);
   }
   {
