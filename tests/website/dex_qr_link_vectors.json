@@ -1,0 +1,83 @@
+{
+ "schema": "monzero-dex-link/1 vectors",
+ "vectors": [
+  {
+   "name": "site",
+   "pagePriv": "9c95859c4854ba9736edba4cef09a3c79c0c018d1bc20963fad8440afec615b9",
+   "appPriv": "02dc9722dfc9d2d7573ee64de33ac5433c9fdd8fd1a52a3b33d964ca340c852e",
+   "secret": "978bf152960ce21a87ea6a1359681eaaac898e4eeabe8b23805076ae6f86ddec",
+   "sid": "c5341c5102bf4f91a4d698266de18d7c",
+   "origin": "https://monzero.org",
+   "relay": "https://relay1.monzero.org",
+   "expires": 1764500180,
+   "pagePub": "66337e8bf9b62051764df29e9e48401ef928bd03771c6c8450650958530f9012",
+   "appPub": "defa3acef9a8e3687ff36cab80caa9aef54e6073c644f136ae78edd1a8b20a14",
+   "shared": "e7ccf494200b99e80483015400924eccbd19ceecc12046e78bcf17b479939e3c",
+   "qr": "monzero-dex-link:1?o=https%3A%2F%2Fmonzero.org&r=https%3A%2F%2Frelay1.monzero.org&s=xTQcUQK_T5Gk1pgmbeGNfA&k=ZjN-i_m2IFF2TfKenkhAHvkovQN3HGyEUGUJWFMPkBI&p=l4vxUpYM4hqH6moTWWgeqqyJjk7qvosjgFB2rm-G3ew&e=1764500180",
+   "boxToApp": "0xc2db42f95d25af53dfb58e549fe626166ae339890ffdc89d7f9b06748875ba72",
+   "boxToPage": "0x9ef06b0f9b58950adda29b26d951b9cbd8fba37de5f9e9d088ae2eac7d04b072",
+   "info": "6d6f6e7a65726f2d6465782d6c696e6b2f31c5341c5102bf4f91a4d698266de18d7c66337e8bf9b62051764df29e9e48401ef928bd03771c6c8450650958530f9012defa3acef9a8e3687ff36cab80caa9aef54e6073c644f136ae78edd1a8b20a14001368747470733a2f2f6d6f6e7a65726f2e6f7267001a68747470733a2f2f72656c6179312e6d6f6e7a65726f2e6f726700000000692c22d4",
+   "keyPageToApp": "0558d47bd0e51c11e81ec0b13ba0d2a4b055afc2d1d8948d48969e7c6aace49c",
+   "keyAppToPage": "696d06dc106d530c5f9eca4ed449e3c60c8ceba70ec8cdd8a9b5f88782f3a195",
+   "code": "439285",
+   "hello": {
+    "plain": "{\"t\":\"hello\",\"app\":\"monzero-wallet\",\"bridge\":2,\"ts\":1764500000}",
+    "sealed": "01010000000000000000defa3acef9a8e3687ff36cab80caa9aef54e6073c644f136ae78edd1a8b20a1425a4e327b507975b406b126cef55d54f7cde3353906c5b72c15ec445dc21c03f7ba8e53e78c59974b6d66e340278ec0493ab8fe8062e326f72fd6151a92116c77070a4847ee99ef78d3a7ab26ba552"
+   },
+   "pageMessage": {
+    "seq": 1,
+    "plain": "{\"t\":\"req\",\"id\":\"0001\",\"method\":\"POST\",\"path\":\"/v1/take\",\"body\":{\"id\":\"0xabababababababababababababababababababababababababababababababab\"}}",
+    "sealed": "010200000000000000014dfc48c0b06e4603027ec8be40bc53bc2b11102e757e23f982ddf94516fccdace205c4dfa3683ebf1b54d775ac18640c7cfe750b2a3eb0582468e04a3ed870fac0e4719b1c3a57b642ce1e1c9bd50d66085911a5f3b2c61534b3728d7b7eb93a16119887f6bc96d4afe8a40fe597d7cd945eff9b8e7d3a13d2e10052fce8a0ebc8a574ec795c966281c77b0c7ebae2e7ae9cf4b8201d492736b59a88"
+   },
+   "appMessage": {
+    "seq": 7,
+    "plain": "{\"t\":\"res\",\"id\":\"0001\",\"status\":200,\"body\":{\"ok\":true}}",
+    "sealed": "0103000000000000000767bd0b1c8d2908ed5ca1e2a631c00dbfa0712c65aa462142fee3bd96be681cfa07e14f3c21d4972a334cae23d407b3587cf635650cbac91896832882f7a69a58cfc17156484c5a"
+   },
+   "shortMessage": {
+    "seq": 2,
+    "plain": "{\"t\":\"bye\"}",
+    "sealed": "01020000000000000002905f49ca7cbf0f2448cd7c2bf618ec0fb3d2ed4c73827e98865d3039dc397722e78c48ab620d"
+   }
+  },
+  {
+   "name": "local test page",
+   "pagePriv": "a672358c0b14126b1c72bbf8a4cb46679fbe02238b2a92c4f15f0da824bc6e1a",
+   "appPriv": "be063388d2624fcb7390de82864c6db4c8f03d3a15aafbf219c9f61620e3b22c",
+   "secret": "327a3a1eba3eba41d761af9d838442c627ad2e7744081c73032ea1d0c4b491e6",
+   "sid": "cd75d02b71f9fdbe770c770eaf46f9af",
+   "origin": "http://127.0.0.1:8090",
+   "relay": "http://127.0.0.1:18790",
+   "expires": 1764600000,
+   "pagePub": "7328c75f57d6c2f32ee23b260f424011dc7292dd091cd374041f6ae1cd985141",
+   "appPub": "d6e59fc387703f49c35425d9ca87bb69a6271831f5ca7ceb0302f8ae69d3f85f",
+   "shared": "37ccf5d4d88d4e7fd41cf01a5012b805dea10b7121f9f3b7919e7e3514caf147",
+   "qr": "monzero-dex-link:1?o=http%3A%2F%2F127.0.0.1%3A8090&r=http%3A%2F%2F127.0.0.1%3A18790&s=zXXQK3H5_b53DHcOr0b5rw&k=cyjHX1fWwvMu4jsmD0JAEdxykt0JHNN0BB9q4c2YUUE&p=Mno6Hro-ukHXYa-dg4RCxietLndECBxzAy6h0MS0keY&e=1764600000",
+   "boxToApp": "0xfc6cca7fc995d21303b3f65187dc8d190ff6b8ea61add3c844d528aa58d32d82",
+   "boxToPage": "0x40fce8d864ea0b6648b7ebf220b45afcffcda81954b8a61709af234ca537b05d",
+   "info": "6d6f6e7a65726f2d6465782d6c696e6b2f31cd75d02b71f9fdbe770c770eaf46f9af7328c75f57d6c2f32ee23b260f424011dc7292dd091cd374041f6ae1cd985141d6e59fc387703f49c35425d9ca87bb69a6271831f5ca7ceb0302f8ae69d3f85f0015687474703a2f2f3132372e302e302e313a383039300016687474703a2f2f3132372e302e302e313a313837393000000000692da8c0",
+   "keyPageToApp": "4ed2fedac5f4fa91cd1032bce80cf3b74995aad44bff773606f5e9533f746ad1",
+   "keyAppToPage": "06fb4d24588db84864d26a7756fb077898d5e678ba241708e9aa6ad0084e8ef7",
+   "code": "094720",
+   "hello": {
+    "plain": "{\"t\":\"hello\",\"app\":\"monzero-wallet\",\"bridge\":2,\"ts\":1764500000}",
+    "sealed": "01010000000000000000d6e59fc387703f49c35425d9ca87bb69a6271831f5ca7ceb0302f8ae69d3f85f25e98fe8bde2044db8dc0e7c6f2626d7c75c8a998bca34cc26c2077b6805e1c324cd7b73e92fc75152fc14977ea319da6648f2fcc9cf7f24a3ede1af182a838254fa17d00054241366afc3fae6b317"
+   },
+   "pageMessage": {
+    "seq": 1,
+    "plain": "{\"t\":\"req\",\"id\":\"0001\",\"method\":\"POST\",\"path\":\"/v1/take\",\"body\":{\"id\":\"0xabababababababababababababababababababababababababababababababab\"}}",
+    "sealed": "01020000000000000001f9e45638e86159214d32765979343014ba3e3f08047620e43afb1cd8f3e0631423d19368c52d3049de6a1daa15d83835a216504b3fb46d3da5c1835bf65bae1b2d4f5e6b06eafdbeb21509cb7cf5fbb0ade7bd7663824f403ee0904367e09c51443c0815958a4fc6e334df3e2fed8001e288317b52181fcd26afcf49e6ddff3e6072ee2f9061e3bca75d6059b51d6dc33418a0b8b5952af7fd4d212f"
+   },
+   "appMessage": {
+    "seq": 7,
+    "plain": "{\"t\":\"res\",\"id\":\"0001\",\"status\":200,\"body\":{\"ok\":true}}",
+    "sealed": "0103000000000000000799fe22d8f836c43b030d2e7bee41493ea2d824b65089fa07abe37bf9ceb4a68d524af94b89a4b471651487dffc5f663b6821819b933272e343761a267cb4f5c83f80caa38f7336"
+   },
+   "shortMessage": {
+    "seq": 2,
+    "plain": "{\"t\":\"bye\"}",
+    "sealed": "010200000000000000029b81d333aba9ba03471a262a37050a2328e8544298cb26329892ad8a70e3bea1ade13fcf7660"
+   }
+  }
+ ]
+}
