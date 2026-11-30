@@ -90,7 +90,7 @@
   function txLink(id) { var c = chain(); return c.tx + esc(id) + (c.txEnd || ""); }
   function hex(v) { return "0x" + v.toString(16); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function saveLink() { try { if (st.link) localStorage.setItem(STORE, JSON.stringify(st.link)); else localStorage.removeItem(STORE); } catch (e) {} }
+  function saveLink() { if (st.link && st.link.remote) return; try { if (st.link) localStorage.setItem(STORE, JSON.stringify(st.link)); else localStorage.removeItem(STORE); } catch (e) {} }
 
   // ---- the wallet on this computer
   // In a phone wallet's own browser (MetaMask, Phantom) the app may allow plain http to the name
@@ -109,7 +109,84 @@
     }
     return go(0);
   }
-  function api(path, body) { return wallet(st.link.port, path, body ? "POST" : "GET", body, st.link.token); }
+  function api(path, body) {
+    if (st.link && st.link.remote) return st.remote ? st.remote.call(path, body) : Promise.resolve({ ok: false, error: "not connected" });
+    return wallet(st.link.port, path, body ? "POST" : "GET", body, st.link.token);
+  }
+
+  // ---- the Monzero Wallet app on the user's PHONE, from a computer (dex-link-remote.js)
+  // The page shows a QR code; the app scans it and answers over the relays' sealed mail (through this
+  // site's /dex/mail.php). Once the user accepts in the app (same code on both, PIN), the page works as
+  // in the phone's own browser: balances, offers, and every swap asked here is confirmed in the app.
+  var REMOTE = !PHONE && !!window.MonzeroDexRemote;
+  function mailVia(relay) {
+    return function (op, p) {
+      var url = "/dex/mail.php?relay=" + encodeURIComponent(relay);
+      return (op === "get" ? fetch(url + "&to=" + p.to + "&since=" + p.since, { cache: "no-store" })
+        : fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(p), cache: "no-store" }))
+        .then(function (r) { return r.json(); });
+    };
+  }
+  function remoteStart() {
+    if (st.busy) return;
+    if (st.remote) { st.remote.close(); st.remote = null; }
+    st.error = ""; st.note = ""; st.busy = "remote"; render();
+    window.MonzeroDexRemote.supported().then(function (ok) {
+      if (!ok) throw new Error("This browser cannot make the secure link to your phone. Update it (Chrome or Edge 133 or later, Firefox 130, Safari 17) and try again.");
+      return fetch("/dex/mail.php?what=relay", { cache: "no-store" }).then(function (r) { return r.json(); });
+    }).then(function (r) {
+      if (!r || !r.relay) throw new Error("No DEX relay is answering right now. Try again in a minute.");
+      return window.MonzeroDexRemote.start({ origin: location.origin, relay: r.relay, mail: mailVia(r.relay) });
+    }).then(function (s) {
+      st.remote = s; st.busy = "";
+      s.on(remoteChanged); render();
+    }).catch(function (e) { st.remote = null; fail(e); });
+  }
+  var REMOTE_ENDS = { expired: "The code expired before the app answered. Show a new one to try again.", refused: "The connection was refused in the app.",
+    conflict: "Two devices answered that code, so it was cancelled for safety. Show a new one and scan it only with your own phone.",
+    lost: "The Monzero Wallet app on your phone stopped answering. Connect again when it is open.", ended: "The Monzero Wallet app ended the link." };
+  function remoteChanged(s) {
+    if (s !== st.remote) return;
+    if (s.state === "connected") {
+      if (!(st.link && st.link.remote)) { st.link = { remote: true, app: true, account: "", solAccount: "" }; st.status = null; st.note = ""; st.error = ""; refresh(); }
+      // The app pushes its status when it changes: shown at once (the 4-second tick reads the same copy)
+      else if (s.status && s.status !== st.status && !document.hidden) { st.status = s.status; askedAnswer(s.status); render(); }
+      return;
+    }
+    if (s.state === "waiting" || s.state === "answered") { render(); return; }
+    st.remote = null;
+    if (st.link && st.link.remote) { st.link = null; st.status = null; }
+    st.error = s.state === "ended" && !s.error ? "" : (s.error && s.state !== "expired" ? s.error : REMOTE_ENDS[s.state] || "");
+    render();
+  }
+  function remoteCancel() { var s = st.remote; st.remote = null; if (s) s.close(); render(); }
+  function qrSvg(text) {
+    var q = window.qrcode(0, "M");
+    q.addData(text, "Byte"); q.make();
+    var n = q.getModuleCount(), d = "";
+    for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) if (q.isDark(r, c)) d += "M" + (c + 4) + " " + (r + 4) + "h1v1h-1z";
+    return '<svg class="tp-qr" viewBox="0 0 ' + (n + 8) + " " + (n + 8) + '" role="img" aria-label="Code to scan with the Monzero Wallet app" shape-rendering="crispEdges">' +
+      '<rect width="' + (n + 8) + '" height="' + (n + 8) + '" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
+  }
+  function remoteHTML() {
+    var s = st.remote;
+    if (s.state === "answered")
+      return '<p class="pro-order-lede">Your phone answered. Check that the Monzero Wallet app shows this code, then press <strong>Connect</strong> there and enter your PIN:</p>' +
+        '<p class="tp-code" id="tp-remote-code">' + esc(s.code.slice(0, 3) + " " + s.code.slice(3)) + "</p>" +
+        '<p class="tp-note">If the app shows another code, press Refuse there: someone else may have scanned this one.</p>' +
+        '<div class="swap-reveal-cta"><button class="button secondary" type="button" data-act="remote-cancel">Cancel</button></div>';
+    if (!s.svg) s.svg = window.qrcode ? qrSvg(s.qr) : "";
+    var left = Math.max(0, Math.round(s.expires - Date.now() / 1000));
+    return '<p class="pro-order-lede">Scan this code with the <strong>Monzero Wallet app</strong> on your phone: open the app, tap <strong>Swap</strong>, then <strong>Connect a computer</strong>.</p>' +
+      '<div class="tp-qr-box">' + s.svg + "</div>" +
+      '<p class="tp-note" id="tp-remote-state">Waiting for the scan… The code works once' + (left ? " and expires in " + left + " s" : "") +
+      '. The phone and this page then talk end-to-end encrypted through a DEX relay; the page never holds your keys, and each swap is confirmed in the app with your PIN.</p>' +
+      '<div class="swap-reveal-cta"><button class="button secondary" type="button" data-act="remote-cancel">Cancel</button></div>';
+  }
+  function remoteOffer() {
+    return REMOTE ? '<p class="tp-note">Or use the <strong>Monzero Wallet app</strong> on your phone: it pays from its own wallets and you confirm each swap there.</p>' +
+      '<div class="swap-reveal-cta"><button class="button ' + (window.ethereum || solProvider() ? "secondary" : "primary") + '" type="button" data-act="remote"' + (st.busy ? " disabled" : "") + ">Connect Monzero Wallet (phone)</button></div>" : "";
+  }
   function findWallets() {
     return Promise.all(PORTS.map(function (p) {
       return wallet(p, "/v1/hello", "GET", null, st.link && st.link.port === p ? st.link.token : null)
@@ -430,6 +507,7 @@
     }).catch(function (e) { st.pairing = null; fail(e); });
   }
   function disconnect() {
+    if (st.link && st.link.remote) { var s = st.remote; st.remote = null; st.link = null; st.status = null; if (s) s.close(); render(); return; }
     if (st.link) api("/v1/disconnect", {}).catch(function () {});
     st.link = null; st.status = null; saveLink(); render();
   }
@@ -438,7 +516,7 @@
   function refresh() {
     if (!st.link) { render(); return Promise.resolve(); }
     return api("/v1/status").then(function (s) {
-      if (!s.ok) { st.link = null; st.status = null; saveLink(); }
+      if (!s.ok) { var wasRemote = st.link && st.link.remote; st.link = null; st.status = null; if (!wasRemote) saveLink(); }
       else { st.status = s; askedAnswer(s); }
       render();
     }).catch(function () { st.status = null; render(); });
@@ -835,7 +913,7 @@
       var bal = wl.balances ? wl.balances[st.coin] : wl.balance;
       return "<li><span>" + label + "</span><strong>" + esc(wl.name || "") + (bal ? " · " + esc(bal) + " " + unit + (wl.old ? " (when last open)" : "") : "") + "</strong></li>";
     }
-    return '<ul class="relay-facts"><li><span>Monzero Wallet app</span><strong>connected</strong></li>' +
+    return '<ul class="relay-facts"><li><span>Monzero Wallet app</span><strong>connected' + (st.link && st.link.remote && st.remote ? " · on your phone (code " + esc(st.remote.code) + ")" : "") + "</strong></li>" +
       line("XMZ wallet", x, "XMZ") + line(esc(st.coin) + " wallet", o || null, st.coin === "USDT-BSC" ? "USDT" : st.coin) +
       "<li><span>Network</span><strong>" + esc(c.name) + "</strong></li></ul>" +
       (o ? "" : '<p class="tp-note">Open the app, tap Swap and pick ' + esc(st.coin) + " there: it tells you which wallet is missing and can create it.</p>");
@@ -852,6 +930,8 @@
         ' in the <strong>Monzero wallet</strong> for Linux or Windows (v1.3.8 or later): open <em>Exchange</em> and pick the XMR pair. The wallet runs Monero\'s own wallet program for the XMR side; nobody holds your coins.</p>' +
         '<p class="tp-note">On a computer, Monero pairs are traded in the wallet itself; on a phone, from this page with the Monzero app. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="/swaps/">How swaps work</a></div>';
+    } else if (st.remote && st.remote.state !== "connected" && c) {
+      h = remoteHTML();
     } else if (!c) {
       h = '<p class="pro-order-lede">Pick ETH, BNB or SOL to trade from this page' + (PHONE ? " with the Monzero Wallet app." : " with MetaMask or Phantom.") + '</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="' + (PHONE ? APP_GET : "/download/") + '">Get the app</a></div>';
@@ -889,7 +969,7 @@
       } else {
         h = '<p class="pro-order-lede">To trade ' + st.coin + ' from this page you need <strong>' + own() + '</strong> in this browser and the <strong>Monzero wallet</strong> open on this computer.</p>' +
           '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="' +
-          (sol() ? "https://phantom.com/download" : "https://metamask.io/download/") + '" rel="noopener">Get ' + own() + "</a></div>";
+          (sol() ? "https://phantom.com/download" : "https://metamask.io/download/") + '" rel="noopener">Get ' + own() + "</a></div>" + remoteOffer();
       }
     } else if (st.pairing && appMode()) {
       h = '<p class="pro-order-lede">Open the Monzero Wallet app and tap Swap. Connect there if it shows this code:</p><p class="tp-code">' + esc(st.pairing.code) + "</p>";
@@ -905,7 +985,7 @@
         '<ol class="tp-steps"><li>' + dev("Open your Monzero wallet on this computer.", "In the Monzero wallet app, open a wallet, choose \"Trade on the DEX\" in its menu and turn the DEX link on.") +
         "</li><li>" + dev("Connect here; the wallet shows a code to accept and asks for a trading password.", "Connect here; a notification from the wallet shows a code to accept, then asks for a trading password.") +
         "</li><li>Pick an offer. " + own() + " pays in, " + dev("the wallet asks you to approve.", "a notification from the wallet asks you to approve.") + "</li></ol>" +
-        '<div class="swap-reveal-cta"><button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + ">" + (st.link ? "Reconnect" : "Connect " + own() + " and wallet") + '</button><a class="button secondary" href="/download/' + dev("", "#android") + '">Get the wallet</a></div>';
+        '<div class="swap-reveal-cta"><button class="button primary" type="button" data-act="connect"' + (st.busy ? " disabled" : "") + ">" + (st.link ? "Reconnect" : "Connect " + own() + " and wallet") + '</button><a class="button secondary" href="/download/' + dev("", "#android") + '">Get the wallet</a></div>' + remoteOffer();
     } else {
       var s = st.status, w = s.wallet, t = s.trade || {}, m = mkt(s) || {}, xw = pw(s);
       if (appMode()) h += appFactsHTML(s, c);
@@ -979,6 +1059,8 @@
     if (!b) return;
     var act = b.getAttribute("data-act");
     if (act === "connect") connect();
+    else if (act === "remote") remoteStart();
+    else if (act === "remote-cancel") remoteCancel();
     else if (act === "disconnect") disconnect();
     else if (act === "side") { st.side = b.getAttribute("data-side"); st.error = ""; render(); }
     else if (act === "post") post();
@@ -1030,7 +1112,10 @@
   });
   if (window.ethereum && window.ethereum.on) window.ethereum.on("accountsChanged", function (a) { st.account = (a && a[0]) || ""; render(); });
 
-  function tick() { if (!document.hidden && st.link && !st.pairing) refresh(); }
+  function tick() {
+    if (st.remote && st.remote.state === "waiting") { var el = document.getElementById("tp-remote-state"); if (el) render(); }
+    if (!document.hidden && st.link && !st.pairing) refresh();
+  }
   st.timer = setInterval(tick, 4000);
   if (window.ethereum) eth("eth_accounts").then(function (a) { st.account = (a && a[0]) || ""; }).catch(function () {});
   loadLimits(); refresh();
