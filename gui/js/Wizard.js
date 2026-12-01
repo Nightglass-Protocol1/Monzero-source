@@ -129,53 +129,43 @@ function restoreWalletCheckViewSpendAddress(walletmanager, nettype, viewkey, spe
     return results;
 }
 
-//usage: getApproximateBlockchainHeight("March 18 2016") or getApproximateBlockchainHeight("2016-11-11")
-//returns estimated block height with 1 month buffer prior to requested date.
+// Monzero main network: first block of each month (read from a synced node on 2026-11-30:
+// 2026-09-01 = 1043, 2026-10-01 = 1917, 2026-11-01 = 20646), rounded DOWN. Newest first.
+// A restore height above the real one hides funds (the wallet never scans the blocks that pay it
+// and shows a balance of 0); one below only costs scanning time. Genesis was 2026-08-25.
+var monzeroMonthStarts = [["2026-11-01", 20500], ["2026-10-01", 1800], ["2026-09-01", 900]];
+// Blocks per day assumed after the newest entry: half the 720/day target, so the estimate stays
+// below the chain through slow periods (the first weeks made far fewer than 720 a day).
+var monzeroBlocksPerDayAfterTable = 360;
+// Days subtracted from the date the user typed (people misremember dates, clocks are off).
+var monzeroRestoreMarginDays = 7;
+
+function utcSeconds(_date) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(_date).trim());
+    if (m)
+        return Math.floor(Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)) / 1000);
+    return Math.floor(new Date(_date) / 1000);
+}
+
+//usage: getApproximateBlockchainHeight("2026-11-11", "Mainnet")
+//returns a Monzero block height safely BEFORE the requested date (never above the real one).
+//The Monero GUI's version (Monero's 2014 genesis, v2 fork at block 1009827) returned about 3.7 million
+//for any 2026 date: far above the Monzero chain, so a wallet restored "from a date" showed 0 for ever.
 function getApproximateBlockchainHeight(_date, _nettype){
-    // time of monero birth 2014-04-18 10:49:53 (1397818193)
-    var moneroBirthTime = _nettype == "Mainnet" ? 1397818193 : _nettype == "Testnet" ? 1410295020 : 1518932025;
-    // avg seconds per block in v1
-    var secondsPerBlockV1 = 60;
-    // time of v2 fork 2016-03-23 15:57:38 (1458748658)
-    var forkTime = _nettype == "Mainnet" ? 1458748658 : _nettype == "Testnet" ? 1448285909 : 1520937818;
-    // v2 fork block
-    var forkBlock = _nettype == "Mainnet" ? 1009827 : _nettype == "Testnet" ? 624634 : 32000;
-    // avg seconds per block in V2
-    var secondsPerBlockV2 = 120;
-    // time in UTC
-    var requestedTime = Math.floor(new Date(_date) / 1000);
-    var approxBlockchainHeight;
-    var secondsPerBlock;
-    // before monero's birth
-    if (requestedTime < moneroBirthTime){
-        console.log("Calculated blockchain height: 0, requestedTime < moneroBirthTime " );
+    // test and stage networks are private chains that get restarted: always scan them in full
+    if (_nettype !== "Mainnet")
         return 0;
-    }
-    // time between during v1
-    if (requestedTime > moneroBirthTime && requestedTime < forkTime){
-        approxBlockchainHeight = Math.floor((requestedTime - moneroBirthTime)/secondsPerBlockV1);
-        console.log("Calculated blockchain height: " + approxBlockchainHeight );
-        secondsPerBlock = secondsPerBlockV1;
-    }
-    // time is during V2
-    else{
-        approxBlockchainHeight =  Math.floor(forkBlock + (requestedTime - forkTime)/secondsPerBlockV2);
-        console.log("Calculated blockchain height: " + approxBlockchainHeight );
-        secondsPerBlock = secondsPerBlockV2;
-    }
-
-    if(_nettype == "Testnet" || _nettype == "Stagenet"){
-        // testnet got some huge rollbacks, so the estimation is way off
-        var approximateTestnetRolledBackBlocks = _nettype == "Testnet" ? 342100 : _nettype == "Stagenet" ? 60000 : 30000;
-        if(approxBlockchainHeight > approximateTestnetRolledBackBlocks)
-            approxBlockchainHeight -= approximateTestnetRolledBackBlocks
-    }
-
-    var blocksPerMonth = 60*60*24*30/secondsPerBlock;
-    if(approxBlockchainHeight - blocksPerMonth > 0){
-        return approxBlockchainHeight - blocksPerMonth;
-    }
-    else{
+    var requestedTime = utcSeconds(_date);
+    if (isNaN(requestedTime))
         return 0;
+    requestedTime -= monzeroRestoreMarginDays * 86400;
+    var newest = monzeroMonthStarts[0];
+    var newestTime = utcSeconds(newest[0]);
+    if (requestedTime >= newestTime)
+        return newest[1] + Math.floor((requestedTime - newestTime) / 86400) * monzeroBlocksPerDayAfterTable;
+    for (var i = 1; i < monzeroMonthStarts.length; i++) {
+        if (requestedTime >= utcSeconds(monzeroMonthStarts[i][0]))
+            return monzeroMonthStarts[i][1];
     }
+    return 0;
 }

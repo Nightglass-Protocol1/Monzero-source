@@ -785,11 +785,49 @@ ApplicationWindow {
             }
         }
 
+        checkRestoreHeightAboveChain(dTargetBlock);
+        noticeTradingWalletXmz();
+
         // Update history on every refresh if it's empty
         if(currentWallet.history.count == 0)
             currentWallet.history.refresh(currentWallet.currentSubaddressAccount)
 
         onWalletUpdate();
+    }
+
+    // A restore height above the network's height means the wallet never scans the blocks that paid
+    // it: the balance reads 0 although the coins are on the chain. Wallets restored "from a date" in
+    // v1.3.12 and older got such a height (the Monero formula gave ~3.7 million for any 2026 date).
+    // Once per wallet and session, offer to rescan from block 0; nothing is sent, only the cache rebuilt.
+    property string restoreHeightCheckedFor: ""
+    function checkRestoreHeightAboveChain(networkHeight) {
+        if (!currentWallet || !daemonSynced || networkHeight <= 1)
+            return;
+        if (restoreHeightCheckedFor === persistentSettings.wallet_path)
+            return;
+        restoreHeightCheckedFor = persistentSettings.wallet_path;
+        var start = currentWallet.walletCreationHeight;
+        if (start <= networkHeight + 720)
+            return;
+        confirmationDialog.title = qsTr("Your balance may be missing coins") + translationManager.emptyString;
+        confirmationDialog.text = qsTr("This wallet starts looking for its coins at block %1, but the Monzero network is only at block %2. "
+                                       + "Coins it received before that are not shown, so the balance can read 0.\n\n"
+                                       + "Rescan from block 0 now? Nothing is sent; the wallet only reads the chain again (this can take a while). "
+                                       + "The old wallet cache file is renamed, not deleted.").arg(start.toFixed(0)).arg(networkHeight.toFixed(0))
+                               + translationManager.emptyString;
+        confirmationDialog.icon = StandardIcon.Warning;
+        confirmationDialog.onAcceptedCallback = function() {
+            currentWallet.walletCreationHeight = 0;
+            // the restore height lives in the .keys file: setting the password rewrites it
+            currentWallet.setPassword(appWindow.walletPassword);
+            appWindow.closeWallet(function() {
+                walletManager.clearWalletCache(persistentSettings.wallet_path);
+                walletManager.openWalletAsync(persistentSettings.wallet_path, appWindow.walletPassword,
+                                              persistentSettings.nettype, persistentSettings.kdfRounds);
+            });
+        };
+        confirmationDialog.onRejectedCallback = null;
+        confirmationDialog.open();
     }
 
     function onWalletRefresh() {
@@ -2453,6 +2491,44 @@ ApplicationWindow {
             }
             appWindow.dexDoneSeen = seen
         }
+    }
+
+    // XMZ in the DEX trading wallet is not part of the main balance. After an update, a reinstall
+    // into a new folder or a closed app, XMZ bought, refunded or kept for an offer can sit there
+    // unnoticed ("my coins are gone"). Once per session, when the trading wallet is ready and holds
+    // XMZ, say so and offer the Exchange page, where Funds > "Move to my wallet" returns it. Nothing
+    // is moved from here: XMZ backing an open offer or a trade must stay where it is.
+    property bool dexTradingXmzNoticeShown: false
+    Connections {
+        target: typeof dexEngine !== "undefined" ? dexEngine : null
+        ignoreUnknownSignals: true
+        function onDexWalletChanged() { appWindow.noticeTradingWalletXmz() }
+    }
+    function noticeTradingWalletXmz() {
+        if (dexTradingXmzNoticeShown || !currentWallet || typeof dexEngine === "undefined" || !dexEngine)
+            return;
+        if (typeof dexPrototypeEnabled === "undefined" || !dexPrototypeEnabled)
+            return;
+        var w = dexEngine.dexWalletStatus || {};
+        var total = Number(w.balance || 0);
+        if (w.state !== "ready" || !(total > 0) || confirmationDialog.visible)
+            return;
+        dexTradingXmzNoticeShown = true;
+        var waiting = 0, list = dexEngine.evmTrades || [];
+        for (var i = 0; i < list.length; ++i)
+            if (list[i].done !== true && list[i].approved !== true) ++waiting;
+        confirmationDialog.title = qsTr("XMZ in your trading wallet") + translationManager.emptyString;
+        confirmationDialog.text = qsTr("%1 XMZ are in your DEX trading wallet on this computer. They are yours but are not counted in the balance above.").arg(w.balance)
+                + "\n\n" + qsTr("To get them back: Exchange > My orders: cancel offers you no longer want; then Funds > Move to my wallet.")
+                + (waiting > 0 ? "\n\n" + qsTr("%n trade(s) from an earlier session wait for your answer under My orders.", "", waiting) : "")
+                + "\n\n" + qsTr("Open the Exchange now?") + translationManager.emptyString;
+        confirmationDialog.icon = StandardIcon.Information;
+        confirmationDialog.onAcceptedCallback = function() {
+            middlePanel.state = "Dex";
+            middlePanel.flickable.contentY = 0;
+        };
+        confirmationDialog.onRejectedCallback = null;
+        confirmationDialog.open();
     }
 
     onClosing: {

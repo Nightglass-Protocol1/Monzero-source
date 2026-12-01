@@ -38,8 +38,14 @@ public class RestoreHeightTest {
     public void neverAboveTheChain() {
         assertTrue(getHeight("2026-09-01") <= 1043);
         assertTrue(getHeight("2026-09-15") <= 1043 + 14 * 720);
-        assertTrue(getHeight("2026-10-01") <= 1946);
-        assertTrue(getHeight("2026-10-05") <= 1946);
+        // first blocks at 00:00 UTC read from a synced node on 2026-11-30
+        assertTrue(getHeight("2026-10-01") <= 1917);
+        assertTrue(getHeight("2026-10-05") <= 1917);
+        assertTrue(getHeight("2026-10-15") <= 7957);
+        assertTrue(getHeight("2026-11-01") <= 20646);
+        assertTrue(getHeight("2026-11-15") <= 30754);
+        assertTrue(getHeight("2026-11-20") <= 34366);
+        assertTrue(getHeight("2026-11-28") <= 40045);
         // 15,571 blocks by 2026-10-24 16:10 UTC: about 590 a day since 1 October
         assertTrue(getHeight("2026-10-24") <= 15571);
     }
