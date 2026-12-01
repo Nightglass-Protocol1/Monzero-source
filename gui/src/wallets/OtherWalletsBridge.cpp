@@ -11,12 +11,19 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QHostAddress>
 #include <QLocalSocket>
+#include <QNetworkProxy>
 #include <QProcessEnvironment>
+#include <QTcpSocket>
 #include <QRegularExpression>
 #include <QSet>
 
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 // The only methods this client ever sends. None of them carries a password, seed or key.
@@ -39,12 +46,78 @@ const int kMaxLine = 4 * 1024 * 1024;   // a reply line longer than this is trea
 const int kStderrTail = 8192;
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-const auto kSocketError = &QLocalSocket::errorOccurred;
+const auto kLocalError = &QLocalSocket::errorOccurred;
+const auto kTcpError = &QAbstractSocket::errorOccurred;
 #else
-const auto kSocketError = QOverload<QLocalSocket::LocalSocketError>::of(&QLocalSocket::error);
+const auto kLocalError = QOverload<QLocalSocket::LocalSocketError>::of(&QLocalSocket::error);
+const auto kTcpError = QOverload<QAbstractSocket::SocketError>::of(&QAbstractSocket::error);
 #endif
 
 QString socketPath(const QString &dir) { return dir + QStringLiteral("/ipc.sock"); }
+QString portPath(const QString &dir) { return dir + QStringLiteral("/ipc.port"); }
+}
+
+OtherWalletsSocket::OtherWalletsSocket(bool tcp, QObject *parent)
+    : QObject(parent)
+{
+    if (tcp) {
+        m_tcp = new QTcpSocket(this);
+        // Never through a system or environment proxy: the app listens on this computer only
+        m_tcp->setProxy(QNetworkProxy::NoProxy);
+        connect(m_tcp, &QTcpSocket::connected, this, &OtherWalletsSocket::connected);
+        connect(m_tcp, &QTcpSocket::disconnected, this, &OtherWalletsSocket::disconnected);
+        connect(m_tcp, &QTcpSocket::readyRead, this, &OtherWalletsSocket::readyRead);
+        connect(m_tcp, kTcpError, this, [this](QAbstractSocket::SocketError) {
+            if (m_tcp->state() != QAbstractSocket::ConnectedState) emit failed();
+        });
+    } else {
+        m_local = new QLocalSocket(this);
+        connect(m_local, &QLocalSocket::connected, this, &OtherWalletsSocket::connected);
+        connect(m_local, &QLocalSocket::disconnected, this, &OtherWalletsSocket::disconnected);
+        connect(m_local, &QLocalSocket::readyRead, this, &OtherWalletsSocket::readyRead);
+        connect(m_local, kLocalError, this, [this](QLocalSocket::LocalSocketError) {
+            if (m_local->state() != QLocalSocket::ConnectedState) emit failed();
+        });
+    }
+}
+
+void OtherWalletsSocket::connectTo(const QString &path, quint16 port)
+{
+    if (m_tcp)
+        m_tcp->connectToHost(QHostAddress(QHostAddress::LocalHost), port);
+    else
+        m_local->connectToServer(path);
+}
+
+bool OtherWalletsSocket::isConnected() const
+{
+    return m_tcp ? m_tcp->state() == QAbstractSocket::ConnectedState
+                 : m_local->state() == QLocalSocket::ConnectedState;
+}
+
+void OtherWalletsSocket::write(const QByteArray &data)
+{
+    if (m_tcp) m_tcp->write(data); else m_local->write(data);
+}
+
+QByteArray OtherWalletsSocket::readAll()
+{
+    return m_tcp ? m_tcp->readAll() : m_local->readAll();
+}
+
+void OtherWalletsSocket::abort()
+{
+    if (m_tcp) m_tcp->abort(); else m_local->abort();
+}
+
+void OtherWalletsSocket::disconnectFromServer()
+{
+    if (m_tcp) m_tcp->disconnectFromHost(); else m_local->disconnectFromServer();
+}
+
+QString OtherWalletsSocket::errorString() const
+{
+    return m_tcp ? m_tcp->errorString() : m_local->errorString();
 }
 
 OtherWalletsBridge::OtherWalletsBridge(QObject *parent)
@@ -91,10 +164,11 @@ QString OtherWalletsBridge::defaultDataDir()
     if (!env.isEmpty())
         return QDir::cleanPath(env);
 #ifdef Q_OS_WIN
-    // Step 4 (Windows) must confirm the app's own default folder there
+    // The app's own default on Windows: %APPDATA%\<CompanyName>\<ProductName> of its Runner.rc
+    // (cw_core/lib/root_dir.dart windowsAppCompany/windowsAppProduct), never Cake Wallet's folder
     const QString appData = qEnvironmentVariable("APPDATA");
     if (!appData.isEmpty())
-        return QDir::cleanPath(appData + QStringLiteral("/monzero-wallet-app"));
+        return QDir::cleanPath(appData + QStringLiteral("/org.monzero/Monzero Wallet"));
 #endif
     return QDir::homePath() + QStringLiteral("/.config/monzero-wallet-app");
 }
@@ -117,10 +191,54 @@ QString OtherWalletsBridge::loaderProblem(const QString &text)
     return QString();
 }
 
+QString OtherWalletsBridge::exitCodeProblem(int exitCode)
+{
+    // Windows loader failures arrive as NTSTATUS exit codes, with nothing on stdout/stderr
+    switch (quint32(exitCode)) {
+    case 0xC0000135u:   // STATUS_DLL_NOT_FOUND
+    case 0xC0000139u:   // STATUS_ENTRYPOINT_NOT_FOUND
+    case 0xC000007Bu:   // STATUS_INVALID_IMAGE_FORMAT
+        return tr("The other-coins wallet could not start because a file next to it is missing or "
+                  "damaged (the wallets folder of this download). Unpack the download again. "
+                  "Your Monzero (XMZ) wallet is not affected.");
+    default:
+        return QString();
+    }
+}
+
 bool OtherWalletsBridge::available() const
 {
     const QFileInfo fi(m_binary);
     return fi.isFile() && fi.isExecutable();
+}
+
+OtherWalletsSocket *OtherWalletsBridge::newSocket()
+{
+    return new OtherWalletsSocket(m_tcp, this);
+}
+
+bool OtherWalletsBridge::endpointReady()
+{
+    if (!m_tcp)
+        return QFileInfo::exists(socketPath(m_dataDir));
+    QFile f(portPath(m_dataDir));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    bool ok = false;
+    const uint port = f.read(32).trimmed().toUInt(&ok);
+    if (!ok || port == 0 || port > 65535)
+        return false;
+    m_port = quint16(port);
+    return true;
+}
+
+// Windows lets a process bring its window to the front only when the foreground process (the GUI,
+// while the user clicks) allows it. Without this the app's taskbar button only flashes.
+void OtherWalletsBridge::allowAppForeground()
+{
+#ifdef Q_OS_WIN
+    ::AllowSetForegroundWindow(processRunning() ? DWORD(m_process->processId()) : ASFW_ANY);
+#endif
 }
 
 void OtherWalletsBridge::setTiming(int retryMs, int startTimeoutMs, int eventDebounceMs)
@@ -169,13 +287,13 @@ void OtherWalletsBridge::activate()
         setStatus(QStringLiteral("unavailable"));
         return;
     }
-    if (m_main && m_main->state() == QLocalSocket::ConnectedState) {
+    if (m_main && m_main->isConnected()) {
         refresh();
         return;
     }
     if ((m_status == QStringLiteral("starting") || m_status == QStringLiteral("connecting")) && (m_main || m_connectTimer.isActive() || processRunning()))
         return;
-    if (socketPath(m_dataDir).toUtf8().size() >= 108) {
+    if (!m_tcp && socketPath(m_dataDir).toUtf8().size() >= 108) {
         setStatus(QStringLiteral("error"), tr("The wallet app's data folder path is too long for its local connection: %1").arg(m_dataDir));
         return;
     }
@@ -194,7 +312,7 @@ void OtherWalletsBridge::start()
 
 void OtherWalletsBridge::refresh()
 {
-    if (m_main && m_main->state() == QLocalSocket::ConnectedState)
+    if (m_main && m_main->isConnected())
         queryAll();
 }
 
@@ -212,7 +330,8 @@ void OtherWalletsBridge::startProcess(const QStringList &extraArgs)
     auto *p = new QProcess(this);
     m_process = p;
     p->setProgram(m_binary);
-    p->setArguments(QStringList{QStringLiteral("--data-dir"), m_dataDir} + extraArgs);
+    // Native separators: on Windows the app sees the same path form as when it picks the folder itself
+    p->setArguments(QStringList{QStringLiteral("--data-dir"), QDir::toNativeSeparators(m_dataDir)} + extraArgs);
     p->setWorkingDirectory(QFileInfo(m_binary).absolutePath());
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     // The app brings its own libraries (lib/ next to it); never hand it ours
@@ -262,7 +381,7 @@ void OtherWalletsBridge::tryConnect()
     if (m_main)
         return;   // a connection attempt is already running
     const bool ours = processRunning();
-    const bool files = QFileInfo::exists(socketPath(m_dataDir)) && readToken();
+    const bool files = endpointReady() && readToken();
     if (!files) {
         if (ours) {
             if (QDateTime::currentMSecsSinceEpoch() - m_connectStartedMs > m_startTimeoutMs)
@@ -283,21 +402,20 @@ void OtherWalletsBridge::tryConnect()
 
 void OtherWalletsBridge::openMain()
 {
-    m_main = new QLocalSocket(this);
+    m_main = newSocket();
     m_mainBuf.clear();
     m_pending.clear();
-    QLocalSocket *s = m_main;
-    connect(s, &QLocalSocket::connected, this, [this, s]() {
+    OtherWalletsSocket *s = m_main;
+    connect(s, &OtherWalletsSocket::connected, this, [this, s]() {
         if (s != m_main) return;
         sendRequest(QStringLiteral("info"));
     });
-    connect(s, &QLocalSocket::readyRead, this, [this, s]() { if (s == m_main) onMainReadyRead(); });
-    connect(s, &QLocalSocket::disconnected, this, [this, s]() { if (s == m_main) onMainDisconnected(); });
-    connect(s, kSocketError, this,
-            [this, s](QLocalSocket::LocalSocketError) {
-        if (s != m_main || s->state() == QLocalSocket::ConnectedState)
+    connect(s, &OtherWalletsSocket::readyRead, this, [this, s]() { if (s == m_main) onMainReadyRead(); });
+    connect(s, &OtherWalletsSocket::disconnected, this, [this, s]() { if (s == m_main) onMainDisconnected(); });
+    connect(s, &OtherWalletsSocket::failed, this, [this, s]() {
+        if (s != m_main)
             return;
-        // Not reachable (stale socket after a crash, or the app is just coming up)
+        // Not reachable (stale socket or port file after a crash, or the app is just coming up)
         m_main = nullptr;
         s->deleteLater();
         if (m_shuttingDown)
@@ -310,38 +428,40 @@ void OtherWalletsBridge::openMain()
             startProcess(QStringList{QStringLiteral("--hidden")});
         }
     });
-    s->connectToServer(socketPath(m_dataDir));
+    s->connectTo(socketPath(m_dataDir), m_port);
 }
 
 void OtherWalletsBridge::openEvents()
 {
     if (m_events)
         return;
-    m_events = new QLocalSocket(this);
+    m_events = newSocket();
     m_eventsBuf.clear();
     m_eventsSubscribed = false;
-    QLocalSocket *s = m_events;
-    connect(s, &QLocalSocket::connected, this, [this, s]() {
+    OtherWalletsSocket *s = m_events;
+    connect(s, &OtherWalletsSocket::connected, this, [this, s]() {
         if (s != m_events) return;
         QJsonObject req{{QStringLiteral("id"), 1}, {QStringLiteral("token"), QString::fromLatin1(m_token)},
                         {QStringLiteral("method"), QStringLiteral("events")}, {QStringLiteral("params"), QJsonObject()}};
         s->write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
     });
-    connect(s, &QLocalSocket::readyRead, this, [this, s]() { if (s == m_events) onEventsReadyRead(); });
-    connect(s, &QLocalSocket::disconnected, this, [this, s]() {
+    connect(s, &OtherWalletsSocket::readyRead, this, [this, s]() { if (s == m_events) onEventsReadyRead(); });
+    auto gone = [this, s]() {
         if (s != m_events) return;
         m_events = nullptr;
         m_eventsSubscribed = false;
         s->deleteLater();
-    });
-    s->connectToServer(socketPath(m_dataDir));
+    };
+    connect(s, &OtherWalletsSocket::disconnected, this, gone);
+    connect(s, &OtherWalletsSocket::failed, this, gone);
+    s->connectTo(socketPath(m_dataDir), m_port);
 }
 
 void OtherWalletsBridge::closeSockets()
 {
     m_pending.clear();
-    for (QLocalSocket **sp : {&m_main, &m_events}) {
-        QLocalSocket *s = *sp;
+    for (OtherWalletsSocket **sp : {&m_main, &m_events}) {
+        OtherWalletsSocket *s = *sp;
         *sp = nullptr;
         if (s) {
             s->disconnect(this);
@@ -354,7 +474,7 @@ void OtherWalletsBridge::closeSockets()
 
 void OtherWalletsBridge::sendRequest(const QString &method, const QJsonObject &params)
 {
-    if (!m_main || m_main->state() != QLocalSocket::ConnectedState)
+    if (!m_main || !m_main->isConnected())
         return;
     if (!allowedMethods().contains(method) || method == QStringLiteral("show") || method == QStringLiteral("events"))
         return;   // show runs on its own connection (it may wait for an unlock); events on the events one
@@ -379,7 +499,7 @@ static bool takeLine(QByteArray &buf, QByteArray &line)
 
 void OtherWalletsBridge::onMainReadyRead()
 {
-    QLocalSocket *s = m_main;
+    OtherWalletsSocket *s = m_main;
     m_mainBuf += s->readAll();
     QByteArray line;
     while (m_main == s && takeLine(m_mainBuf, line)) {
@@ -569,7 +689,9 @@ void OtherWalletsBridge::onProcessFinished(int exitCode, QProcess::ExitStatus st
     closeSockets();
     clearData();
     m_connectTimer.stop();
-    const QString loader = loaderProblem(out);
+    QString loader = loaderProblem(out);
+    if (loader.isEmpty() && st == QProcess::NormalExit)
+        loader = exitCodeProblem(exitCode);
     if (!loader.isEmpty()) {
         setStatus(QStringLiteral("error"), loader);
         return;
@@ -600,7 +722,7 @@ void OtherWalletsBridge::show(const QString &screen, const QString &wallet)
         emit showFinished(false, QStringLiteral("unavailable"));
         return;
     }
-    const bool connected = m_main && m_main->state() == QLocalSocket::ConnectedState;
+    const bool connected = m_main && m_main->isConnected();
     if (!connected && !processRunning()) {
         // Not running: start it with the screen asked for (the app opens it after the unlock)
         QStringList args;
@@ -615,12 +737,13 @@ void OtherWalletsBridge::show(const QString &screen, const QString &wallet)
         emit showFinished(true, QString());
         return;
     }
-    if (!readToken()) {
+    if (!endpointReady() || !readToken()) {
         emit showFinished(false, QStringLiteral("not ready"));
         return;
     }
+    allowAppForeground();
     // Own connection: a show may wait (up to 5 min in the app) for the user to unlock
-    auto *s = new QLocalSocket(this);
+    OtherWalletsSocket *s = newSocket();
     auto buf = std::make_shared<QByteArray>();
     QJsonObject params;
     if (!screen.isEmpty())
@@ -629,10 +752,10 @@ void OtherWalletsBridge::show(const QString &screen, const QString &wallet)
         params.insert(QStringLiteral("wallet"), wallet);
     const QJsonObject req{{QStringLiteral("id"), 1}, {QStringLiteral("token"), QString::fromLatin1(m_token)},
                           {QStringLiteral("method"), QStringLiteral("show")}, {QStringLiteral("params"), params}};
-    connect(s, &QLocalSocket::connected, s, [s, req]() {
+    connect(s, &OtherWalletsSocket::connected, s, [s, req]() {
         s->write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
     });
-    connect(s, &QLocalSocket::readyRead, this, [this, s, buf]() {
+    connect(s, &OtherWalletsSocket::readyRead, this, [this, s, buf]() {
         *buf += s->readAll();
         QByteArray line;
         while (takeLine(*buf, line)) {
@@ -647,12 +770,12 @@ void OtherWalletsBridge::show(const QString &screen, const QString &wallet)
             return;
         }
     });
-    connect(s, kSocketError, this, [this, s](QLocalSocket::LocalSocketError) {
+    connect(s, &OtherWalletsSocket::failed, this, [this, s]() {
         s->disconnect(this);
         s->deleteLater();
         emit showFinished(false, s->errorString());
     });
-    s->connectToServer(socketPath(m_dataDir));
+    s->connectTo(socketPath(m_dataDir), m_port);
 }
 
 void OtherWalletsBridge::shutdown()

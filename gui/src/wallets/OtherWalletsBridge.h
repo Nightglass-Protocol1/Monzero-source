@@ -2,7 +2,8 @@
 // Distributed under the BSD 3-Clause license.
 //
 // Client for the bundled "Monzero Wallet" desktop app (the other-coins wallet, binary monzero_wallet)
-// and its local IPC (API v1: JSON lines on <data>/ipc.sock, token in <data>/ipc.token).
+// and its local IPC (API v1: JSON lines, token in <data>/ipc.token). Transport: the Unix socket
+// <data>/ipc.sock on Linux/macOS; loopback TCP 127.0.0.1:<port in <data>/ipc.port> on Windows.
 //
 // The GUI only reads: info, wallets, balance, history, receiveAddress, plus show (raise the app's
 // window / open one of its screens) and events. It never sends or receives passwords, seeds or keys;
@@ -26,6 +27,32 @@
 #include <QVariantMap>
 
 class QLocalSocket;
+class QTcpSocket;
+
+// One connection to the app: QLocalSocket to <data>/ipc.sock, or QTcpSocket to 127.0.0.1:<port>.
+class OtherWalletsSocket : public QObject
+{
+    Q_OBJECT
+public:
+    OtherWalletsSocket(bool tcp, QObject *parent);
+    void connectTo(const QString &socketPath, quint16 port);
+    bool isConnected() const;
+    void write(const QByteArray &data);
+    QByteArray readAll();
+    void abort();
+    void disconnectFromServer();
+    QString errorString() const;
+
+signals:
+    void connected();
+    void disconnected();
+    void readyRead();
+    void failed();
+
+private:
+    QLocalSocket *m_local = nullptr;
+    QTcpSocket *m_tcp = nullptr;
+};
 
 class OtherWalletsBridge : public QObject
 {
@@ -47,7 +74,7 @@ class OtherWalletsBridge : public QObject
 
 public:
     explicit OtherWalletsBridge(QObject *parent = nullptr);
-    // binaryPath/dataDir empty: <GUI dir>/wallets/monzero_wallet and the app's default data folder
+    // binaryPath/dataDir empty: <GUI dir>/wallets/monzero_wallet(.exe) and the app's default data folder
     // (env MONZERO_OTHER_WALLETS_BIN / MONZERO_WALLET_DIR override them; tests pass them directly)
     OtherWalletsBridge(const QString &binaryPath, const QString &dataDir, QObject *parent = nullptr);
     ~OtherWalletsBridge() override;
@@ -56,6 +83,8 @@ public:
     static QString defaultDataDir();
     // "version `GLIBC_2.38' not found" and similar loader errors -> a sentence for the user, else ""
     static QString loaderProblem(const QString &stderrText);
+    // Windows loader NTSTATUS exit codes (missing/damaged DLL) -> a sentence for the user, else ""
+    static QString exitCodeProblem(int exitCode);
 
     QString status() const { return m_status; }
     QString message() const { return m_message; }
@@ -84,6 +113,9 @@ public:
 
     // tests
     void setTiming(int retryMs, int startTimeoutMs, int eventDebounceMs);
+    // Loopback TCP (the Windows transport) instead of the Unix socket; default: on Windows only
+    void setUseTcp(bool tcp) { m_tcp = tcp; }
+    bool usesTcp() const { return m_tcp; }
     qint64 processId() const;
 
 signals:
@@ -99,6 +131,10 @@ private:
     void scheduleConnect();
     void tryConnect();
     bool readToken();
+    // Unix socket file present, or (TCP) a valid port in ipc.port, which then goes to m_port
+    bool endpointReady();
+    OtherWalletsSocket *newSocket();
+    void allowAppForeground();
     void openMain();
     void openEvents();
     void closeSockets();
@@ -133,8 +169,14 @@ private:
     bool m_activatedOnce = false;
     QByteArray m_stderrTail;
 
-    QLocalSocket *m_main = nullptr;
-    QLocalSocket *m_events = nullptr;
+#ifdef Q_OS_WIN
+    bool m_tcp = true;
+#else
+    bool m_tcp = false;
+#endif
+    quint16 m_port = 0;
+    OtherWalletsSocket *m_main = nullptr;
+    OtherWalletsSocket *m_events = nullptr;
     QByteArray m_mainBuf;
     QByteArray m_eventsBuf;
     QHash<qint64, Pending> m_pending;

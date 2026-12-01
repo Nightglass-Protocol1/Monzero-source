@@ -3,7 +3,8 @@
 //
 // OtherWalletsBridge against a fake "Monzero Wallet" app: a JSON-lines QLocalServer in a temp data
 // folder (protocol: cake/evidence/desktop-ipc/API.md) plus small shell scripts standing in for the
-// app binary (start, crash, glibc loader error, second start).
+// app binary (start, crash, glibc loader error, second start). The *Tcp tests run the same against
+// the Windows transport (QTcpServer on 127.0.0.1, port in <data>/ipc.port).
 //   cmake -S gui/tests/other-wallets -B <build> && cmake --build <build> && <build>/other_wallets_tests
 
 #include <QtTest>
@@ -12,6 +13,8 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 #include <signal.h>
@@ -31,11 +34,14 @@ public:
     QString available = QStringLiteral("0.5");
     QStringList methods;              // every request seen (method names)
     QList<QJsonObject> requests;
-    QList<QLocalSocket *> clients;
-    QList<QLocalSocket *> eventClients;
+    QList<QIODevice *> clients;
+    QList<QIODevice *> eventClients;
     QLocalServer server;
+    bool tcp = false;
+    QTcpServer tcpServer;
+    quint16 lastPort = 0;
 
-    explicit FakeApp(const QString &d) : dir(d) {}
+    explicit FakeApp(const QString &d, bool useTcp = false) : dir(d), tcp(useTcp) {}
 
     void writeToken()
     {
@@ -45,6 +51,23 @@ public:
     }
     bool listen()
     {
+        if (tcp) {
+            if (!tcpServer.listen(QHostAddress::LocalHost, 0))
+                return false;
+            lastPort = tcpServer.serverPort();
+            QFile f(dir + "/ipc.port");
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return false;
+            f.write(QByteArray::number(lastPort) + "\n");
+            f.close();
+            connect(&tcpServer, &QTcpServer::newConnection, this, [this]() {
+                while (QTcpSocket *s = tcpServer.nextPendingConnection()) {
+                    clients << s;
+                    connect(s, &QTcpSocket::readyRead, this, [this, s]() { onRead(s); });
+                }
+            }, Qt::UniqueConnection);
+            return true;
+        }
         QLocalServer::removeServer(dir + "/ipc.sock");
         if (!server.listen(dir + "/ipc.sock"))
             return false;
@@ -56,30 +79,35 @@ public:
         });
         return true;
     }
+    // crash: connections drop, the listener goes away; a crashed app leaves ipc.port behind
     void stop()
     {
-        for (QLocalSocket *s : clients) s->abort();
+        for (QIODevice *s : clients) {
+            if (auto *l = qobject_cast<QLocalSocket *>(s)) l->abort();
+            if (auto *t = qobject_cast<QTcpSocket *>(s)) t->abort();
+        }
         clients.clear();
         eventClients.clear();
         server.close();
+        tcpServer.close();
         QFile::remove(dir + "/ipc.sock");
     }
     void push(const char *event)
     {
-        for (QLocalSocket *s : eventClients)
+        for (QIODevice *s : eventClients)
             s->write(QByteArray("{\"event\":\"") + event + "\"}\n");
     }
     int count(const QString &m) const { return methods.count(m); }
 
 private:
-    void reply(QLocalSocket *s, const QJsonValue &id, const QJsonValue &result, const QString &err = QString())
+    void reply(QIODevice *s, const QJsonValue &id, const QJsonValue &result, const QString &err = QString())
     {
         QJsonObject o{{"id", id}};
         if (err.isEmpty()) o.insert("result", result);
         else o.insert("error", QJsonObject{{"code", err}, {"message", err}});
         s->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
     }
-    void onRead(QLocalSocket *s)
+    void onRead(QIODevice *s)
     {
         while (s->canReadLine()) {
             const QByteArray line = s->readLine().trimmed();
@@ -376,6 +404,125 @@ private slots:
         QVERIFY(b.message().contains("too long"));
         QTest::qWait(100);
         QVERIFY(!QFile::exists(marker));
+    }
+
+    // ---- Windows transport (loopback TCP), run on Linux against a QTcpServer ----
+
+    void attachesToRunningAppTcp()
+    {
+        const QString d = newDataDir();
+        const QString marker = tmp.path() + "/started-attach-tcp";
+        FakeApp app(d, true);
+        app.locked = true;
+        app.writeToken();
+        QVERIFY(app.listen());
+        OtherWalletsBridge b(script("app-attach-tcp", "touch " + marker + "; exec sleep 30"), d);
+        b.setUseTcp(true);
+        b.setTiming(50, 5000, 20);
+        b.activate();
+        QTRY_COMPARE(b.status(), QString("locked"));
+        QVERIFY(!QFile::exists(marker));
+        QTRY_COMPARE(b.wallets().size(), 2);
+        QTRY_COMPARE(app.eventClients.size(), 1);
+        app.locked = false;
+        app.push("wallet");
+        QTRY_COMPARE(b.status(), QString("ready"));
+        QTRY_COMPARE(b.receiveAddress(), QString("4FakeAddress"));
+        QTRY_COMPARE(b.history().size(), 1);
+        QCOMPARE(b.balance().value("assets").toList().value(0).toMap().value("available").toString(), QString("0.5"));
+        for (const QJsonObject &r : app.requests)
+            QCOMPARE(r.value("token").toString().toLatin1(), app.token);
+        QSignalSpy shown(&b, &OtherWalletsBridge::showFinished);
+        b.show("receive", "desktopbtc1");
+        QTRY_COMPARE(shown.count(), 1);
+        QCOMPARE(shown.at(0).at(0).toBool(), true);
+        QJsonObject showReq;
+        for (const QJsonObject &r : app.requests) if (r.value("method") == "show") showReq = r;
+        QCOMPARE(showReq.value("params").toObject().value("wallet").toString(), QString("desktopbtc1"));
+        b.shutdown();
+    }
+
+    void stalePortAfterCrashThenStartTcp()
+    {
+        const QString d = newDataDir();
+        const QString argsFile = tmp.path() + "/args-start-tcp";
+        FakeApp app(d, true);
+        OtherWalletsBridge b(script("app-start-tcp", "echo \"$@\" >> " + argsFile + "; exec sleep 60"), d);
+        b.setUseTcp(true);
+        b.setTiming(50, 5000, 20);
+        b.activate();                                   // no ipc.port: the bridge starts the app hidden
+        QTRY_COMPARE(b.status(), QString("starting"));
+        QVERIFY(b.startedByGui());
+        app.writeToken();
+        QVERIFY(app.listen());
+        QTRY_COMPARE(b.status(), QString("ready"));
+        const quint16 port1 = app.lastPort;
+        const qint64 pid1 = b.processId();
+        ::kill(pid_t(pid1), SIGKILL);
+        app.stop();                                     // ipc.port still names the dead port
+        QTRY_COMPARE(b.status(), QString("stopped"));
+        QVERIFY(QFile::exists(d + "/ipc.port"));
+        QTest::qWait(300);
+        QCOMPARE(b.status(), QString("stopped"));       // a stale port file does not look like a running app
+        app.token = QByteArray(64, 'd');
+        b.start();
+        QTRY_COMPARE(b.status(), QString("starting"));
+        const qint64 pid2 = b.processId();
+        QVERIFY(pid2 != pid1 && alive(pid2));
+        QTest::qWait(200);                              // retries against the stale port meanwhile
+        QCOMPARE(b.status(), QString("starting"));
+        app.writeToken();
+        QVERIFY(app.listen());
+        QVERIFY(app.lastPort != 0);
+        QTRY_COMPARE(b.status(), QString("ready"));
+        QCOMPARE(app.requests.last().value("token").toString().toLatin1(), app.token);
+        Q_UNUSED(port1);
+        b.shutdown();
+        QTRY_VERIFY(!alive(pid2));
+    }
+
+    void badPortFileIsNotUsedTcp()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d, true);
+        app.writeToken();
+        QFile f(d + "/ipc.port");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("99999\n");
+        f.close();
+        const QString runs = tmp.path() + "/runs-badport";
+        OtherWalletsBridge b(script("app-badport", "echo run >> " + runs + "; exec sleep 30"), d);
+        b.setUseTcp(true);
+        b.setTiming(50, 5000, 20);
+        b.activate();                                   // invalid port: treated as "not running"
+        QTRY_VERIFY(QFile::exists(runs));
+        QVERIFY(b.startedByGui());
+        const qint64 pid = b.processId();
+        b.shutdown();
+        QTRY_VERIFY(!alive(pid));
+    }
+
+    void longDataDirIsFineOverTcp()
+    {
+        const QString d = tmp.path() + "/" + QString(110, QLatin1Char('y')) + QString::fromUtf8("/J\u00f6rg \u00fc\u00df \u0436");
+        QDir().mkpath(d);
+        FakeApp app(d, true);
+        app.writeToken();
+        QVERIFY(app.listen());
+        OtherWalletsBridge b(script("app-long-tcp", "exec sleep 30"), d);
+        b.setUseTcp(true);
+        b.setTiming(50, 5000, 20);
+        b.activate();
+        QTRY_COMPARE(b.status(), QString("ready"));
+        QCOMPARE(b.dataDir(), d);
+    }
+
+    void exitCodeProblemText()
+    {
+        QVERIFY(!OtherWalletsBridge::exitCodeProblem(int(0xC0000135u)).isEmpty());
+        QVERIFY(!OtherWalletsBridge::exitCodeProblem(int(0xC000007Bu)).isEmpty());
+        QVERIFY(OtherWalletsBridge::exitCodeProblem(1).isEmpty());
+        QVERIFY(OtherWalletsBridge::exitCodeProblem(0).isEmpty());
     }
 
     void loaderProblemText()
