@@ -225,14 +225,30 @@ bool SwapWalletRpcProcess::launch(const QString &program, const QString &directo
     m_process->setWorkingDirectory(m_directory);
     m_process->setStandardOutputFile(QProcess::nullDevice());
     m_process->setStandardErrorFile(QProcess::nullDevice());
-    QStringList arguments{"--wallet-dir",QDir(m_directory).filePath("wallets"),
-        "--daemon-address",QString("%1:%2").arg(m_daemonHost).arg(daemonPort),
+    // On Windows the wallet RPC reads its command line in the ANSI code page, so a folder under a
+    // user name like "Zoë" or "Юля" reaches it garbled and it cannot create or open its wallet. It
+    // runs in the service folder (set above, passed to Windows as UTF-16), so relative paths
+    // reach the same files with only ASCII on the command line. Linux keeps absolute paths: a
+    // leftover service is recognised by its wallet folder in /proc/<pid>/cmdline (stopLeftover).
+#ifdef Q_OS_WIN
+    const bool relativePaths=true;
+#else
+    const bool relativePaths=false;
+#endif
+    m_process->start(program,launchArguments(m_directory,QString("%1:%2").arg(m_daemonHost).arg(m_connectPort ? m_connectPort : daemonPort),
+        walletPort,m_networkFlag,relativePaths));
+    return true;
+}
+
+QStringList SwapWalletRpcProcess::launchArguments(const QString &directory,const QString &daemonAddress,quint16 walletPort,
+        const QString &networkFlag,bool relativePaths) {
+    QStringList arguments{"--wallet-dir",relativePaths ? QStringLiteral("wallets") : QDir(directory).filePath("wallets"),
+        "--daemon-address",daemonAddress,
         "--rpc-bind-ip","127.0.0.1","--rpc-bind-port",QString::number(walletPort),
         "--non-interactive","--max-concurrency","2",
-        "--log-file",QDir(m_directory).filePath("rpc.log")};
-    if (!m_networkFlag.isEmpty()) arguments.prepend(m_networkFlag);
-    m_process->start(program,arguments);
-    return true;
+        "--log-file",relativePaths ? QStringLiteral("rpc.log") : QDir(directory).filePath("rpc.log")};
+    if (!networkFlag.isEmpty()) arguments.prepend(networkFlag);
+    return arguments;
 }
 
 bool SwapWalletRpcProcess::setMoneroWallet() {
@@ -244,6 +260,11 @@ bool SwapWalletRpcProcess::setDaemonHost(const QString &host) {
     static const QRegularExpression name("\\A[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\\z");
     if (m_used || !name.match(host).hasMatch()) return false;
     m_daemonHost=host;return true;
+}
+
+bool SwapWalletRpcProcess::setDaemonPort(quint16 port) {
+    if (m_used || port==0) return false;
+    m_connectPort=port;return true;
 }
 
 bool SwapWalletRpcProcess::setNetworkFlag(const QString &flag) {

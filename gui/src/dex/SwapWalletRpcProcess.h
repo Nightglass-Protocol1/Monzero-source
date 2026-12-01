@@ -2,6 +2,7 @@
 #define MONZERO_SWAP_WALLET_RPC_PROCESS_H
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <memory>
 class QLockFile;
 class QProcess;
@@ -34,6 +35,13 @@ public:
     // The node the wallet reads the chain from: 127.0.0.1 (the app's own node, the default) or a
     // remote node's host name or IPv4 address (Monero: the project's or the user's own node)
     bool setDaemonHost(const QString &host);
+    // The node's port when the wallet should connect elsewhere than the port the service folder
+    // was bound to (the user's chosen XMZ node); the binding keeps its recorded port. Before start.
+    bool setDaemonPort(quint16 port);
+    // The wallet RPC's command line. relativePaths: the wallet folder and log as paths relative to
+    // the service folder, which the process runs in (Windows: keeps non-ASCII folders off argv)
+    static QStringList launchArguments(const QString &directory,const QString &daemonAddress,quint16 walletPort,
+        const QString &networkFlag,bool relativePaths);
     // The program is Monero's own wallet RPC (its login file is named after it)
     bool setMoneroWallet();
     // Caller must record before dispatch and complete only after verifying the
@@ -75,6 +83,6 @@ private:
     QString m_operation;
     QString m_helperSession, m_helperGenesis, m_bchSession;
     QByteArray m_bchSessionBytes;
-    quint16 m_daemonPort = 0, m_walletPort = 0;
+    quint16 m_daemonPort = 0, m_walletPort = 0, m_connectPort = 0;
 };
 #endif
