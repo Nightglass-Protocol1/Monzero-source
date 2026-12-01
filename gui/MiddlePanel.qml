@@ -63,6 +63,7 @@ Rectangle {
     property Keys keysView: Keys { }
     property Account accountView: Account { }
     property Assets assetsView: Assets { }
+    property Wallets walletsView: Wallets { }
     // The DEX page exists only when the private DEX prototype is enabled; release builds have no
     // dexEngine and never create it (main.qml refuses to switch to the Dex state without it).
     // Created hidden: like the other pages it only appears once the stack view shows it.
@@ -165,6 +166,10 @@ Rectangle {
                 name: "Assets"
                 PropertyChanges { target: root; currentView: assetsView }
                 PropertyChanges { target: mainFlickable; contentHeight: assetsView.assetsHeight + 80 }
+            }, State {
+                name: "Wallets"
+                PropertyChanges { target: root; currentView: walletsView }
+                PropertyChanges { target: mainFlickable; contentHeight: walletsView.walletsHeight + 80 }
             }, State {
                 name: "Dex"
                 PropertyChanges { target: root; currentView: dexView }

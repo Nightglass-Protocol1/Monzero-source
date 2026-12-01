@@ -64,6 +64,7 @@ Rectangle {
     signal accountClicked()
     signal assetsClicked()
     signal dexClicked()
+    signal walletsClicked()
 
     function selectItem(pos) {
         menuColumn.previousButton.checked = false
@@ -76,6 +77,7 @@ Rectangle {
         else if(pos === "Account") menuColumn.previousButton = accountButton
         else if(pos === "Assets") menuColumn.previousButton = assetsButton
         else if(pos === "Dex") menuColumn.previousButton = dexButton
+        else if(pos === "Wallets") menuColumn.previousButton = walletsButton
         menuColumn.previousButton.checked = true
     }
 
@@ -571,6 +573,27 @@ Rectangle {
 
             MonzeroComponents.MenuButtonDivider {
                 visible: advancedButton.present && appWindow.walletMode >= 2
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 20
+            }
+
+            // ------------- Wallets tab (other coins, in the bundled Monzero Wallet app) ---------------
+            MonzeroComponents.MenuButton {
+                id: walletsButton
+                anchors.left: parent.left
+                anchors.right: parent.right
+                text: qsTr("Wallets") + translationManager.emptyString
+                symbol: qsTr("Other coins") + translationManager.emptyString
+                onClicked: {
+                    parent.previousButton.checked = false
+                    parent.previousButton = walletsButton
+                    panel.walletsClicked()
+                }
+            }
+
+            MonzeroComponents.MenuButtonDivider {
+                visible: walletsButton.present
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: 20

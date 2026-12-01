@@ -2241,6 +2241,11 @@ ApplicationWindow {
                     updateBalance();
                 }
 
+                onWalletsClicked: {
+                    middlePanel.state = "Wallets";
+                    middlePanel.flickable.contentY = 0;
+                }
+
                 onDexClicked: {
                     if (!dexPrototypeEnabled) return;
                     middlePanel.state = "Dex";

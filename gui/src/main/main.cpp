@@ -78,6 +78,7 @@
 #include "dex/DexRiskControl.h"
 #include "dex/DexTradeFolders.h"
 #include "LightWalletHelper.h"
+#include "wallets/OtherWalletsBridge.h"
 #include "DexHelpers.h"
 #include "dex/DexTestDriver.h"
 #include "dex/DexWebBridge.h"
@@ -679,6 +680,12 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("daemonManager", &daemonManager);
     engine.rootContext()->setContextProperty("p2poolManager", &p2poolManager);
 #endif
+
+    // Wallets page: the other-coins app (bundled under wallets/) is started only when that page
+    // opens, and stopped on exit only if the GUI started it
+    OtherWalletsBridge otherWallets;
+    engine.rootContext()->setContextProperty("otherWallets", &otherWallets);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &otherWallets, &OtherWalletsBridge::shutdown);
 
     engine.rootContext()->setContextProperty("isWindows", isWindows);
     engine.rootContext()->setContextProperty("isMac", isMac);

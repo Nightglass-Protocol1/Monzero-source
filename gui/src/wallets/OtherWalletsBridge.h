@@ -1,0 +1,153 @@
+// Copyright (c) 2026, The Monzero Project
+// Distributed under the BSD 3-Clause license.
+//
+// Client for the bundled "Monzero Wallet" desktop app (the other-coins wallet, binary monzero_wallet)
+// and its local IPC (API v1: JSON lines on <data>/ipc.sock, token in <data>/ipc.token).
+//
+// The GUI only reads: info, wallets, balance, history, receiveAddress, plus show (raise the app's
+// window / open one of its screens) and events. It never sends or receives passwords, seeds or keys;
+// the user unlocks wallets in the app's own window. Nothing here touches the XMZ wallet or the DEX.
+//
+// The app is started only when the Wallets page asks for it (activate()), and stopped on GUI exit
+// only when this bridge started it.
+
+#ifndef MONZERO_OTHER_WALLETS_BRIDGE_H
+#define MONZERO_OTHER_WALLETS_BRIDGE_H
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QString>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+class QLocalSocket;
+
+class OtherWalletsBridge : public QObject
+{
+    Q_OBJECT
+    // unavailable | stopped | starting | connecting | locked | ready | error
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(bool available READ available NOTIFY changed)
+    Q_PROPERTY(bool startedByGui READ startedByGui NOTIFY changed)
+    Q_PROPERTY(QString appVersion READ appVersion NOTIFY changed)
+    Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
+    Q_PROPERTY(QString binaryPath READ binaryPath CONSTANT)
+    Q_PROPERTY(QVariantList wallets READ wallets NOTIFY changed)
+    Q_PROPERTY(QVariantMap currentWallet READ currentWallet NOTIFY changed)
+    Q_PROPERTY(QVariantMap balance READ balance NOTIFY changed)
+    Q_PROPERTY(QVariantList history READ history NOTIFY changed)
+    Q_PROPERTY(int historyTotal READ historyTotal NOTIFY changed)
+    Q_PROPERTY(QString receiveAddress READ receiveAddress NOTIFY changed)
+
+public:
+    explicit OtherWalletsBridge(QObject *parent = nullptr);
+    // binaryPath/dataDir empty: <GUI dir>/wallets/monzero_wallet and the app's default data folder
+    // (env MONZERO_OTHER_WALLETS_BIN / MONZERO_WALLET_DIR override them; tests pass them directly)
+    OtherWalletsBridge(const QString &binaryPath, const QString &dataDir, QObject *parent = nullptr);
+    ~OtherWalletsBridge() override;
+
+    static QString defaultBinaryPath();
+    static QString defaultDataDir();
+    // "version `GLIBC_2.38' not found" and similar loader errors -> a sentence for the user, else ""
+    static QString loaderProblem(const QString &stderrText);
+
+    QString status() const { return m_status; }
+    QString message() const { return m_message; }
+    bool available() const;
+    bool startedByGui() const { return m_startedByGui; }
+    QString appVersion() const { return m_appVersion; }
+    QString dataDir() const { return m_dataDir; }
+    QString binaryPath() const { return m_binary; }
+    QVariantList wallets() const { return m_wallets; }
+    QVariantMap currentWallet() const { return m_currentWallet; }
+    QVariantMap balance() const { return m_balance; }
+    QVariantList history() const { return m_history; }
+    int historyTotal() const { return m_historyTotal; }
+    QString receiveAddress() const { return m_receiveAddress; }
+
+    // Page opened: connect to a running app (also one the user started), else start it hidden.
+    Q_INVOKABLE void activate();
+    // Start button after the app stopped or failed.
+    Q_INVOKABLE void start();
+    Q_INVOKABLE void refresh();
+    // Raise the app window and open a screen ("" = only raise; home wallets receive send history
+    // settings). wallet = another wallet's name: the app shows its own unlock screen for it.
+    Q_INVOKABLE void show(const QString &screen = QString(), const QString &wallet = QString());
+    // GUI exit: stop the app only if this bridge started it.
+    Q_INVOKABLE void shutdown();
+
+    // tests
+    void setTiming(int retryMs, int startTimeoutMs, int eventDebounceMs);
+    qint64 processId() const;
+
+signals:
+    void changed();
+    void showFinished(bool ok, const QString &error);
+
+private:
+    struct Pending { QString method; };
+
+    void setStatus(const QString &status, const QString &message = QString());
+    void clearData();
+    void startProcess(const QStringList &extraArgs);
+    void scheduleConnect();
+    void tryConnect();
+    bool readToken();
+    void openMain();
+    void openEvents();
+    void closeSockets();
+    void sendRequest(const QString &method, const QJsonObject &params = QJsonObject());
+    void onMainReadyRead();
+    void onEventsReadyRead();
+    void handleReply(const Pending &p, const QJsonObject &reply);
+    void onMainDisconnected();
+    void onProcessFinished(int exitCode, QProcess::ExitStatus st);
+    void onProcessError(QProcess::ProcessError err);
+    void queryAll();
+    void queryWalletData();
+    bool processRunning() const;
+
+    QString m_binary;
+    QString m_dataDir;
+    QString m_status = QStringLiteral("stopped");
+    QString m_message;
+    QString m_appVersion;
+    QVariantList m_wallets;
+    QVariantMap m_currentWallet;
+    QVariantMap m_balance;
+    QVariantList m_history;
+    int m_historyTotal = 0;
+    QString m_receiveAddress;
+
+    QByteArray m_token;
+    QPointer<QProcess> m_process;
+    bool m_startedByGui = false;
+    bool m_reachedApp = false;       // the process we started answered info at least once
+    bool m_wantRunning = false;      // activated: keep trying to reach the app
+    bool m_activatedOnce = false;
+    QByteArray m_stderrTail;
+
+    QLocalSocket *m_main = nullptr;
+    QLocalSocket *m_events = nullptr;
+    QByteArray m_mainBuf;
+    QByteArray m_eventsBuf;
+    QHash<qint64, Pending> m_pending;
+    qint64 m_nextId = 1;
+    bool m_eventsSubscribed = false;
+
+    QTimer m_connectTimer;           // retry while the socket/token is missing or state == starting
+    QTimer m_eventDebounce;
+    qint64 m_connectStartedMs = 0;
+    qint64 m_attachOnlyUntilMs = 0;
+    int m_retryMs = 1000;
+    int m_startTimeoutMs = 90000;
+    bool m_shuttingDown = false;
+};
+
+#endif

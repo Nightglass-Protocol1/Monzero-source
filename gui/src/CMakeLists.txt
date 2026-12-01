@@ -42,6 +42,8 @@ file(GLOB SOURCE_FILES
     "model/*.cpp"
     "qt/*.h"
     "qt/*.cpp"
+    "wallets/*.h"
+    "wallets/*.cpp"
 )
 if(WITH_DEX_PROTOTYPE)
     find_package(Qt5 REQUIRED COMPONENTS Concurrent)

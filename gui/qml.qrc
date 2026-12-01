@@ -52,6 +52,7 @@
         <file>monero/utils/gpg_keys/luigi1111.asc</file>
         <file>pages/Account.qml</file>
         <file>pages/Assets.qml</file>
+        <file>pages/Wallets.qml</file>
         <file>pages/Dex.qml</file>
         <file>js/DexDemo.js</file>
         <file>pages/Advanced.qml</file>
