@@ -140,3 +140,17 @@ function htmlEscape(s) {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
 }
+
+// XMZ has 11 decimal places (core cryptonote_config.h CRYPTONOTE_DISPLAY_DECIMAL_POINT).
+var XMZ_DECIMALS = 11;
+
+// The amount text for a payment request (monzero: URI / QR). WalletManager.make_uri parses the
+// amount as XMZ text itself, so it must get the typed XMZ, never atoms. Returns "" (no amount)
+// for anything that is not a plain XMZ amount with at most 11 decimals.
+function uriAmountText(text) {
+    var t = String(text === undefined || text === null ? "" : text).trim().replace(",", ".");
+    if (t.indexOf(".") === 0)
+        t = "0" + t;
+    var m = /^(\d{1,9})(?:\.(\d{1,11}))?$/.exec(t);
+    return m ? t : "";
+}

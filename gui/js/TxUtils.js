@@ -1,7 +1,7 @@
 function destinationsToAmount(destinations){
     // Gets amount from destinations line
-    // input: "20.000000000000: 9tLGyK277MnYrDc7Vzi6TB1pJvstFoviziFwsqQNFbwA9rvg5RxYVYjEezFKDjvDHgAzTELJhJHVx6JAaWZKeVqSUZkXeKk"
-    // returns: 20.000000000000
+    // input: "20.00000000000: 9tLGyK277MnYrDc7Vzi6TB1pJvstFoviziFwsqQNFbwA9rvg5RxYVYjEezFKDjvDHgAzTELJhJHVx6JAaWZKeVqSUZkXeKk"
+    // returns: 20.00000000000
     return destinations.split(" ")[0].split(":")[0];
 }
 

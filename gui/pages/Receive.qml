@@ -44,6 +44,7 @@ import moneroComponents.TransactionHistoryModel 1.0
 import moneroComponents.Subaddress 1.0
 import moneroComponents.SubaddressModel 1.0
 import "../js/TxUtils.js" as TxUtils
+import "../js/Utils.js" as Utils
 
 Rectangle {
     id: pageReceive
@@ -81,8 +82,10 @@ Rectangle {
 
     function generateQRCodeString() {
         if (pageReceive.state == "PaymentRequest") {
+            // make_uri takes the amount as XMZ text (it parses it itself), as Merchant.qml passes it.
+            // v1.3.12 passed atoms here, which make_uri parsed again as XMZ (wrong or no amount).
             return walletManager.make_uri(appWindow.current_address,
-                walletManager.amountFromString(amountToReceiveXMZ.text),
+                Utils.uriAmountText(amountToReceiveXMZ.text),
                 txDescriptionInput.text, receiverNameInput.text);
         } else {
             return walletManager.make_uri(appWindow.current_address);
@@ -312,7 +315,7 @@ Rectangle {
                     verticalAlignment: TextInput.AlignVCenter
                     selectByMouse: true
                     color: MonzeroComponents.Style.defaultFontColor
-                    placeholderText: "0.000000000000"
+                    placeholderText: "0.00000000000"
 
                     background: Rectangle {
                         color: MonzeroComponents.Style.blackTheme ? "transparent" : "white"
@@ -340,7 +343,7 @@ Rectangle {
                         }
                     }
                     validator: RegExpValidator {
-                        regExp: /^\s*(\d{1,8})?([\.,]\d{1,12})?\s*$/
+                        regExp: /^\s*(\d{1,8})?([\.,]\d{1,11})?\s*$/
                     }
                 }
 

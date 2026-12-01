@@ -1555,6 +1555,8 @@ Rectangle {
             var isFailed = model.data(idx, TransactionHistoryModel.TransactionFailedRole);
             var isout = _model.data(idx, TransactionHistoryModel.TransactionIsOutRole);
             var amount = _model.data(idx, TransactionHistoryModel.TransactionAmountRole);
+            // Exact amount text from the wallet (11 decimals); the double above only feeds the total
+            var amountText = _model.data(idx, TransactionHistoryModel.TransactionDisplayAmountRole);
             var hash = _model.data(idx, TransactionHistoryModel.TransactionHashRole);
             var paymentId = _model.data(idx, TransactionHistoryModel.TransactionPaymentIdRole);
             var destinations = _model.data(idx, TransactionHistoryModel.TransactionDestinationsRole);
@@ -1572,9 +1574,10 @@ Rectangle {
             if (amount === 0) {
                 // transactions to the same account have amount === 0, while the 'destinations string'
                 // has the correct amount, so we try to fetch it from that instead.
-                amount = Number(TxUtils.destinationsToAmount(destinations));
+                amountText = TxUtils.destinationsToAmount(destinations);
+                amount = Number(amountText);
             }
-            var displayAmount = Utils.removeTrailingZeros(amount.toFixed(12)) + " XMZ";
+            var displayAmount = Utils.removeTrailingZeros(amountText) + " XMZ";
 
             var tx_note = currentWallet.getUserNote(hash);
             var address = "";
