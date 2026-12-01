@@ -1,3 +1,59 @@
+# Monzero v1.3.13 release notes
+
+Release label: v1.3.13
+
+Monzero v1.3.13 is a fix release of the desktop wallet (Linux and Windows). It changes no consensus
+rule: the chain, blocks, coins, wallets, seeds and addresses are the same as in v1.0.0 to v1.3.12,
+and nobody has to upgrade to stay on the network. The DEX relays and the trade messages are
+unchanged, so v1.3.12 and v1.3.13 wallets trade with each other.
+
+## What is fixed
+
+- **Restoring a wallet from a date finds its coins.** The date-to-block table was still Monero's,
+  so any 2026 date pointed far past the end of the Monzero chain and a wallet restored "from a
+  date" showed 0. Dates now map to Monzero blocks (with a week of margin). A wallet whose restore
+  height is above the chain offers, once, to rescan from the first block.
+- **Fee warning.** The send confirmation called almost every XMZ payment "HIGH FEE". It now warns
+  only when the fee is over 0.25 XMZ or at least 10% of the amount, shows that share, and suggests
+  the Automatic priority. ("Fastest" costs up to 200 times as much and is not needed: blocks are
+  not full.)
+- **XMZ left in the trading wallet is pointed out.** Once per session, if the Exchange's trading
+  wallet still holds XMZ, a dialog says how much and how to move it back. Nothing is moved for you.
+- **Payment requests and amounts.** Receive QR codes carry the right amount (0.001 XMZ was
+  encoded as 100,000,000 XMZ). Amount fields take XMZ's 11 decimals, not 12, and History shows
+  the exact amount.
+- **Fiat balance** (optional, off by default) uses XMZ's own USD price from monzero.org instead of
+  other coins' prices.
+- **Sync status.** The sidebar says "Wallet not syncing: node sends no blocks" instead of a stale
+  "Wallet is synchronized" when the node gives no blocks (for example a node of another network).
+- **Exchange.** Its XMZ trading wallets use the node you chose (they always used the local node
+  before) and follow it when you switch. When trading cannot start, the Exchange names the reason.
+  A trading wallet opened a moment before its service answered no longer fails until a restart.
+- **Smaller fixes.** Ctrl+A selects text in a field again; the node folder check asks for about
+  10 GB free (5 GB pruned), not Monero's 270 GB; address hints show Monzero prefixes; Assets & NFTs
+  says plainly that assets cannot be issued on the Monzero network; history export, wallet list
+  and monzero: links fixed for Monzero.
+
+## Windows
+
+- Under user names with accents or non-Latin letters (C:\Users\Zoë): the last wallet reopens
+  instead of the setup wizard every start, the log is written, the account name is no longer
+  garbled, and the Exchange's trading wallet can be created.
+- A second Windows user of the same PC can run the node: when the shared chain folder belongs to
+  another user, that user gets a folder of their own, C:\ProgramData\monzero-<number> (the
+  chain is downloaded again there). Existing installs keep their folder.
+- A node that stops while starting is reported with its error at once, not after a 2-minute
+  timeout. A data folder the node cannot use (non-ASCII path) is refused with a reason.
+- If Windows Defender removed monero-wallet-rpc.exe (a false positive), the Monero pairs say so.
+  Restore it under Windows Security > Virus & threat protection > Protection history, or unpack
+  the zip again.
+
+## Upgrading
+
+Close the old wallet and node, unpack v1.3.13 and start it: same wallet files, node data, trading
+keys and trading wallets. A running trade carries on in v1.3.13. If a wallet you restored from a
+date shows 0, open it in v1.3.13 and accept the rescan.
+
 # Monzero v1.3.12 release notes
 
 Release label: v1.3.12

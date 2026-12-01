@@ -4,6 +4,14 @@ Back up wallet files, mnemonic seeds and the node data directory before
 replacing any binary. Never enter a Monero seed into Monzero or a Monzero seed
 into Monero.
 
+## v1.3.13: desktop fixes (restore from a date, fee warning, Windows user names)
+
+No consensus change. Close the old wallet and node, unpack v1.3.13 and start it: same wallet files,
+node data, trading keys and trading wallets. A wallet whose restore height is above the chain is
+offered one rescan from block 0. On Windows, a second user of the PC whose shared chain folder is
+not writable gets C:\ProgramData\monzero-<number> and syncs the chain there. To go back, start the
+v1.3.12 files again.
+
 ## v1.3.12: DEX fixes (old trades wait for you, cancel until locked)
 
 No consensus change. Close the old wallet and node, unpack v1.3.12 and start it: same wallet files,
