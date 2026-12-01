@@ -92,6 +92,8 @@ private:
     QString args = "";
     qint64 m_startPid = 0;          // Windows: the node started last, watched until its RPC answers
     QString m_startCapture;         // Windows: its console output
+    void *m_startProcess = nullptr; // Windows: a handle to it, held until the next start
+    bool m_startProcessGone = false;// Windows: it had already ended when the handle was asked for
     mutable QString m_startFailure; // why it stopped while starting
 
     mutable FutureScheduler m_scheduler;

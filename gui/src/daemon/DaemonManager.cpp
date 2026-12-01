@@ -310,6 +310,12 @@ bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const
     bool started = m_daemon->startDetached(&pid);
     m_startPid = started ? pid : 0;
     m_startCapture = capture;
+    // Held from now on: once a process has ended and nobody holds a handle, its id is gone and
+    // could no longer be asked how it ended (the node exits in well under a second on a bad folder)
+    if (m_startProcess)
+        CloseHandle(m_startProcess);
+    m_startProcess = started ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid)) : nullptr;
+    m_startProcessGone = started && !m_startProcess && GetLastError() == ERROR_INVALID_PARAMETER;
 #else
     bool started = m_daemon->startDetached(m_monerod, arguments);
 #endif
@@ -368,11 +374,9 @@ bool DaemonManager::startWatcher(NetworkType::Type nettype, const QString &dataD
 #ifdef Q_OS_WIN
             // The node process ended before its RPC answered: say why, now
             if (m_startPid > 0) {
-                HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(m_startPid));
                 DWORD code = STILL_ACTIVE;
-                const bool ended = process && WaitForSingleObject(process, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(process, &code);
-                if (process)
-                    CloseHandle(process);
+                const bool ended = m_startProcessGone
+                    || (m_startProcess && WaitForSingleObject(m_startProcess, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(m_startProcess, &code));
                 if (ended) {
                     const QString why = nodeStartError(m_startCapture);
                     qWarning() << "monzerod stopped while starting, exit code" << code << why;
@@ -652,6 +656,10 @@ DaemonManager::DaemonManager(QObject *parent)
 DaemonManager::~DaemonManager()
 {
     m_scheduler.shutdownWaitForFinished();
+#ifdef Q_OS_WIN
+    if (m_startProcess)
+        CloseHandle(m_startProcess);
+#endif
 }
 
 #ifdef Q_OS_WIN
