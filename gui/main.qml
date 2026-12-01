@@ -131,6 +131,7 @@ ApplicationWindow {
             }
         }
     }
+    property var fiatPriceProviderNames: { return { "monzero": "monzero.org (NoirTrade)" } }
 
     // true if wallet ever synchronized
     property bool walletInitialized : false
@@ -144,7 +145,6 @@ ApplicationWindow {
         middlePanel.state = page
         leftPanel.selectItem(page)
     }
-    property var fiatPriceProviderNames: { return { "monzero": "monzero.org (NoirTrade)" } }
 
     function lock() {
         if (currentWallet && currentWallet.getBackgroundSyncType() != Wallet.BackgroundSync_Off) {
