@@ -155,6 +155,27 @@ bool Wallet::refreshing() const
     return m_refreshing;
 }
 
+void Wallet::noteRefreshed()
+{
+    // The wallet API reports a failed refresh only through its status, which other actions share
+    // and nothing clears. So it counts only while the wallet is behind the node and did not move
+    // since the last refresh: a stuck sync, never a wallet that is simply up to date.
+    const quint64 height = m_walletImpl->blockChainHeight();
+    const quint64 last = m_lastRefreshHeight.exchange(height);
+    QString error;
+    if (height == last && m_walletImpl->status() == Monero::Wallet::Status_Error) {
+        const quint64 daemon = m_walletImpl->daemonBlockChainHeight();
+        if (daemon > 0 && height < daemon)
+            error = QString::fromStdString(m_walletImpl->errorString());
+    }
+    QMetaObject::invokeMethod(this, [this, error] {
+        if (m_refreshError != error) {
+            m_refreshError = error;
+            emit refreshErrorChanged();
+        }
+    }, Qt::QueuedConnection);
+}
+
 void Wallet::refreshingSet(bool value)
 {
     if (m_refreshing.exchange(value) != value)

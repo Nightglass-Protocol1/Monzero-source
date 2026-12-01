@@ -67,6 +67,9 @@ class Wallet : public QObject, public PassprasePrompter
     Q_PROPERTY(bool assetTransfersAvailable READ assetTransfersAvailable CONSTANT)
     Q_PROPERTY(bool disconnected READ disconnected NOTIFY disconnectedChanged)
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY refreshingChanged)
+    // Why the last refreshes did not move the wallet on (e.g. "pull_blocks" failed on a node of
+    // another network); empty while the wallet syncs or is at the node's height
+    Q_PROPERTY(QString refreshError READ refreshError NOTIFY refreshErrorChanged)
     Q_PROPERTY(QString seed READ getSeed)
     Q_PROPERTY(QString seedLanguage READ getSeedLanguage)
     Q_PROPERTY(Status status READ status)
@@ -452,6 +455,7 @@ signals:
     void disconnectedChanged() const;
     void proxyAddressChanged() const;
     void refreshingChanged() const;
+    void refreshErrorChanged() const;
 
 private:
     Wallet(QObject * parent = nullptr);
@@ -487,6 +491,9 @@ private:
 
     bool disconnected() const;
     bool refreshing() const;
+    QString refreshError() const { return m_refreshError; }
+    // From the refresh thread, after each refresh (WalletListenerImpl::refreshed)
+    void noteRefreshed();
     void refreshingSet(bool value);
     void setConnectionStatus(ConnectionStatus value);
     QString getProxyAddress() const;
@@ -532,6 +539,8 @@ private:
     std::atomic<bool> m_refreshNow;
     std::atomic<bool> m_refreshEnabled;
     std::atomic<bool> m_refreshing;
+    std::atomic<quint64> m_lastRefreshHeight{0};
+    QString m_refreshError;
     std::atomic<bool> m_refreshThreadStarted;
     WalletListenerImpl *m_walletListener;
     FutureScheduler m_scheduler;

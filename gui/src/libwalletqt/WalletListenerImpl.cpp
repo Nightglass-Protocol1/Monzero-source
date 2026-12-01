@@ -69,6 +69,7 @@ void WalletListenerImpl::updated()
 void WalletListenerImpl::refreshed()
 {
     qDebug() << __FUNCTION__;
+    m_wallet->noteRefreshed();
     emit m_wallet->refreshed();
 }
 
