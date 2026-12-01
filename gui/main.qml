@@ -154,6 +154,12 @@ ApplicationWindow {
         passwordDialog.open(usefulName(persistentSettings.wallet_path));
     }
 
+    // True while a text field or text area has the keyboard focus
+    function isTextInputFocused() {
+        var item = appWindow.activeFocusItem;
+        return !!item && typeof item.selectAll === "function" && item.cursorPosition !== undefined;
+    }
+
     function sequencePressed(obj, seq) {
         if(seq === undefined || !leftPanel.enabled)
             return
@@ -161,6 +167,9 @@ ApplicationWindow {
             ctrlPressed = true
             return
         }
+
+        // Ctrl+A in a text field is select-all, not the Assets page
+        if(seq === "Ctrl+A" && isTextInputFocused()) return
 
         // lock wallet on demand
         if(seq === "Ctrl+L" && !passwordDialog.visible) lock()
