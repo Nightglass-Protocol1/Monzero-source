@@ -392,7 +392,7 @@ Rectangle {
         MonzeroComponents.WarningBox {
             Layout.fillWidth: true
             // Only once assets could exist on the network; until then the box below says it all
-            visible: currentWallet && root.assetProtocolActive && !root.assetTransfersAvailable
+            visible: !!currentWallet && root.assetProtocolActive && !root.assetTransfersAvailable
             text: qsTr("This wallet version does not support asset transfers or burns.") + translationManager.emptyString
         }
 
