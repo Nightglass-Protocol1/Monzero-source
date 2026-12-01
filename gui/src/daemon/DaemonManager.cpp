@@ -43,9 +43,164 @@
 #include <QVariantMap>
 #include <QVariant>
 #include <QMap>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTemporaryFile>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#endif
 
 namespace {
     static const int DAEMON_START_TIMEOUT_SECONDS = 120;
+
+#ifdef Q_OS_WIN
+// This user's SID ("S-1-5-21-..."): ASCII, unique per account
+QString currentUserSid()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return {};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    QByteArray buffer(int(size), '\0');
+    QString sid;
+    if (size && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        LPWSTR text = nullptr;
+        if (ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer.data())->User.Sid, &text)) {
+            sid = QString::fromWCharArray(text);
+            LocalFree(text);
+        }
+    }
+    CloseHandle(token);
+    return sid;
+}
+
+// Only this user, SYSTEM and Administrators may open `path` (inherited by what is made inside a
+// folder): the node's private RPC key, and a node folder no other local user may change.
+bool restrictToCurrentUser(const QString &path, bool folder)
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    QByteArray user(int(size), '\0');
+    const bool haveUser = size && GetTokenInformation(token, TokenUser, user.data(), size, &size);
+    CloseHandle(token);
+    if (!haveUser)
+        return false;
+    PSID system = nullptr, admins = nullptr;
+    SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+    if (!AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system))
+        return false;
+    if (!AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins)) {
+        FreeSid(system);
+        return false;
+    }
+    EXPLICIT_ACCESSW access[3] = {};
+    PSID sids[3] = {reinterpret_cast<TOKEN_USER *>(user.data())->User.Sid, system, admins};
+    for (int i = 0; i < 3; ++i) {
+        access[i].grfAccessPermissions = GENERIC_ALL;
+        access[i].grfAccessMode = SET_ACCESS;
+        access[i].grfInheritance = folder ? (SUB_CONTAINERS_AND_OBJECTS_INHERIT) : NO_INHERITANCE;
+        access[i].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access[i].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+        access[i].Trustee.ptstrName = reinterpret_cast<LPWSTR>(sids[i]);
+    }
+    PACL acl = nullptr;
+    bool ok = SetEntriesInAclW(3, access, nullptr, &acl) == ERROR_SUCCESS;
+    if (ok) {
+        std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+        ok = SetNamedSecurityInfoW(&native[0], SE_FILE_OBJECT,
+                                   DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                   nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+        LocalFree(acl);
+    }
+    FreeSid(system);
+    FreeSid(admins);
+    return ok;
+}
+
+// Whether this user can run a node on `dir`: create files there and, when a chain is there,
+// write to it. A chain made by another Windows user on this PC is read-only for this one
+// (monzerod: "Failed to open lmdb environment: Input/output error").
+bool nodeFolderWritable(const QString &dir)
+{
+    const QString lmdb = dir + "/lmdb";
+    const QString probeDir = QDir(lmdb).exists() ? lmdb : dir;
+    if (!QDir(probeDir).exists())
+        return true;   // made by the node when it starts (its parent is checked by the node)
+    QTemporaryFile probe(probeDir + "/.monzero-write-check-XXXXXX");
+    if (!probe.open())
+        return false;
+    probe.close();
+    for (const char *name : {"data.mdb", "lock.mdb"}) {
+        QFile file(lmdb + "/" + name);
+        if (file.exists() && !file.open(QIODevice::ReadWrite))
+            return false;
+    }
+    return true;
+}
+#endif
+
+// Short lines that say why the node stopped, from its console output
+QString nodeStartError(const QString &capturePath)
+{
+    QFile file(capturePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const qint64 size = file.size();
+    if (size > 16384)
+        file.seek(size - 16384);
+    const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
+    static const QRegularExpression stamp("^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+\\s+(?:\\[[^\\]]*\\]\\s+)?([A-Z])\\s+(.*)$");
+    QStringList errors;
+    for (const QString &raw : lines) {
+        const QString line = raw.trimmed();
+        const auto m = stamp.match(line);
+        if (m.hasMatch() ? (m.captured(1) == "E" || m.captured(1) == "F") : line.contains("rror"))
+            errors << (m.hasMatch() ? m.captured(2) : line).left(300);
+    }
+    errors.removeDuplicates();
+    return errors.mid(qMax(0, errors.size() - 3)).join(" / ");
+}
+}
+
+QString DaemonManager::dataDirFor(const QString &dataDir, NetworkType::Type nettype) const
+{
+    if (!dataDir.isEmpty())
+        return dataDir;
+#ifdef Q_OS_WIN
+    // The node's default folder is C:\ProgramData\monzero, shared by every Windows user of the PC,
+    // but its chain belongs to whoever made it: a second user's node could not open it. That user
+    // gets a folder of their own next to it. It is named after the account's SID: a path under
+    // C:\Users\<name> may hold characters (é, ö, Cyrillic, CJK) the node cannot open.
+    const QString common = QString::fromStdString(tools::get_default_data_dir());
+    const QString sid = currentUserSid();
+    if (common.isEmpty() || sid.isEmpty())
+        return {};
+    const QString net = nettype == NetworkType::TESTNET ? "/testnet" : nettype == NetworkType::STAGENET ? "/stagenet" : "";
+    const QString shared = QDir::fromNativeSeparators(common) + net;
+    const QString ownRoot = QDir(QDir::fromNativeSeparators(common)).absoluteFilePath("../monzero-" + sid);
+    const QString own = QDir::cleanPath(ownRoot) + net;
+    if (QDir(own + "/lmdb").exists())
+        return QDir::toNativeSeparators(own);      // chosen before: keep using it
+    if (nodeFolderWritable(shared))
+        return {};                                 // the shared default, as before
+    if (!QDir(QDir::cleanPath(ownRoot)).exists()) {
+        if (!QDir().mkpath(QDir::cleanPath(ownRoot)))
+            return {};
+        if (!restrictToCurrentUser(QDir::cleanPath(ownRoot), true))
+            qWarning() << "Could not make the node folder private:" << ownRoot;
+    }
+    qWarning() << "The shared node folder" << shared << "belongs to another Windows user; using" << own;
+    return QDir::toNativeSeparators(own);
+#else
+    Q_UNUSED(nettype);
+    return {};
+#endif
 }
 
 bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const QString &dataDir, const QString &bootstrapNodeAddress, bool noSync /* = false*/, bool pruneBlockchain /* = false*/)
@@ -96,10 +251,14 @@ bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const
             arguments << str;
     }
 
-    // Custom data-dir
-    if(!dataDir.isEmpty()) {
-        arguments << "--data-dir" << dataDir;
+    // Custom data-dir (on Windows also this user's own folder when the shared one is another user's)
+    const QString nodeDir = dataDirFor(dataDir, nettype);
+    if(!nodeDir.isEmpty()) {
+        arguments << "--data-dir" << nodeDir;
     }
+#ifdef Q_OS_WIN
+    restrictRpcKey(nodeDir, nettype);
+#endif
 
     // Bootstrap node address
     if(!bootstrapNodeAddress.isEmpty()) {
@@ -107,7 +266,7 @@ bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const
     }
 
     if (pruneBlockchain) {
-        if (!checkLmdbExists(dataDir)) { // check that DB has not already been created
+        if (!checkLmdbExists(nodeDir)) { // check that DB has not already been created
             arguments << "--prune-blockchain";
         }
     }
@@ -138,7 +297,22 @@ bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const
     connect(m_daemon.get(), SIGNAL(readyReadStandardError()), this, SLOT(printError()));
 
     // Start monzerod
+#ifdef Q_OS_WIN
+    // Its console output goes to a file of this user's, so a node that stops while starting is
+    // reported with its own error (e.g. a chain folder it cannot write) instead of a timeout
+    // two minutes later. The node's own log may be in a folder this user cannot write.
+    const QString capture = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("monzerod-console.log");
+    QDir().mkpath(QFileInfo(capture).absolutePath());
+    m_daemon->setProgram(m_monerod);
+    m_daemon->setArguments(arguments);
+    m_daemon->setStandardOutputFile(capture, QIODevice::Truncate);
+    qint64 pid = 0;
+    bool started = m_daemon->startDetached(&pid);
+    m_startPid = started ? pid : 0;
+    m_startCapture = capture;
+#else
     bool started = m_daemon->startDetached(m_monerod, arguments);
+#endif
 
     // add state changed listener
     connect(m_daemon.get(), SIGNAL(stateChanged(QProcess::ProcessState)), this, SLOT(stateChanged(QProcess::ProcessState)));
@@ -150,10 +324,15 @@ bool DaemonManager::start(const QString &flags, NetworkType::Type nettype, const
     }
 
     // Start start watcher
-    m_scheduler.run([this, nettype, dataDir, noSync] {
+    m_scheduler.run([this, nettype, dataDir, noSync, nodeDir] {
         if (startWatcher(nettype, dataDir)) {
+#ifdef Q_OS_WIN
+            restrictRpcKey(nodeDir, nettype);
+#endif
             emit daemonStarted();
             m_noSync = noSync;
+        } else if (!m_startFailure.isEmpty()) {
+            emit daemonStartFailure(m_startFailure);
         } else {
             emit daemonStartFailure(tr("Timed out, local node is not responding after %1 seconds").arg(DAEMON_START_TIMEOUT_SECONDS));
         }
@@ -182,9 +361,28 @@ bool DaemonManager::startWatcher(NetworkType::Type nettype, const QString &dataD
     // Check if daemon is started every 2 seconds
     QElapsedTimer timer;
     timer.start();
+    m_startFailure.clear();
     while(true && !m_app_exit && timer.elapsed() / 1000 < DAEMON_START_TIMEOUT_SECONDS  ) {
         QThread::sleep(2);
         if(!running(nettype, dataDir)) {
+#ifdef Q_OS_WIN
+            // The node process ended before its RPC answered: say why, now
+            if (m_startPid > 0) {
+                HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(m_startPid));
+                DWORD code = STILL_ACTIVE;
+                const bool ended = process && WaitForSingleObject(process, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(process, &code);
+                if (process)
+                    CloseHandle(process);
+                if (ended) {
+                    const QString why = nodeStartError(m_startCapture);
+                    qWarning() << "monzerod stopped while starting, exit code" << code << why;
+                    m_startFailure = why.isEmpty()
+                        ? tr("The local node stopped while starting (exit code %1). Its output is in %2").arg(code).arg(QDir::toNativeSeparators(m_startCapture))
+                        : tr("The local node stopped while starting: %1").arg(why);
+                    return false;
+                }
+            }
+#endif
             qDebug() << "daemon not running. checking again in 2 seconds.";
         } else {
             qDebug() << "daemon RPC is ready; resume wallet refresh";
@@ -353,6 +551,18 @@ QVariantMap DaemonManager::validateDataDir(const QString &dataDir, const int est
         valid = false;
     }
 
+#ifdef Q_OS_WIN
+    // The node reads its folder from its command line in the ANSI code page and stops at once in
+    // a folder whose name has other characters (é, ö, Cyrillic, CJK): such a folder cannot be used
+    bool unsupportedPath = false;
+    for (const QChar c : dataDir)
+        if (c.unicode() > 127)
+            unsupportedPath = true;
+    if (unsupportedPath)
+        valid = false;
+    result.insert("unsupportedPath", unsupportedPath);
+#endif
+
     result.insert("valid", valid);
     result.insert("lmdbExists", lmdbExists);
     result.insert("readOnly", readOnly);
@@ -363,6 +573,9 @@ QVariantMap DaemonManager::validateDataDir(const QString &dataDir, const int est
 
 bool DaemonManager::checkLmdbExists(QString datadir) {
     if (datadir.isEmpty() || datadir.isNull()) {
+        datadir = dataDirFor(datadir, NetworkType::MAINNET);
+    }
+    if (datadir.isEmpty()) {
         datadir = QString::fromStdString(tools::get_default_data_dir());
     }
     return QDir(datadir + "/lmdb").exists();
@@ -440,3 +653,22 @@ DaemonManager::~DaemonManager()
 {
     m_scheduler.shutdownWaitForFinished();
 }
+
+#ifdef Q_OS_WIN
+// The node's RPC TLS key (made when RPC TLS is on) readable by this user only. In the shared
+// C:\ProgramData\monzero it was readable by every local user.
+void DaemonManager::restrictRpcKey(const QString &nodeDir, NetworkType::Type nettype) const
+{
+    QString dir = nodeDir;
+    if (dir.isEmpty()) {
+        dir = QString::fromStdString(tools::get_default_data_dir());
+        if (nettype == NetworkType::TESTNET)
+            dir += "/testnet";
+        else if (nettype == NetworkType::STAGENET)
+            dir += "/stagenet";
+    }
+    const QString key = QDir(QDir::fromNativeSeparators(dir)).filePath("rpc_ssl.key");
+    if (QFileInfo::exists(key) && !restrictToCurrentUser(key, false))
+        qWarning() << "Could not make the node's RPC key private:" << QDir::toNativeSeparators(key);
+}
+#endif

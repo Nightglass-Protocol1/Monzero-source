@@ -66,6 +66,12 @@ private:
     bool sendCommand(const QStringList &cmd, NetworkType::Type nettype, const QString &dataDir, QString &message) const;
     bool startWatcher(NetworkType::Type nettype, const QString &dataDir) const;
     bool stopWatcher(NetworkType::Type nettype, const QString &dataDir) const;
+    // The folder the node runs on: dataDir when set; else the default (empty), or on Windows this
+    // user's own folder when the shared default's chain belongs to another Windows user
+    QString dataDirFor(const QString &dataDir, NetworkType::Type nettype) const;
+#ifdef Q_OS_WIN
+    void restrictRpcKey(const QString &nodeDir, NetworkType::Type nettype) const;
+#endif
 signals:
     void daemonStarted() const;
     void daemonStopped() const;
@@ -84,6 +90,9 @@ private:
     bool m_app_exit = false;
     bool m_noSync = false;
     QString args = "";
+    qint64 m_startPid = 0;          // Windows: the node started last, watched until its RPC answers
+    QString m_startCapture;         // Windows: its console output
+    mutable QString m_startFailure; // why it stopped while starting
 
     mutable FutureScheduler m_scheduler;
 };
