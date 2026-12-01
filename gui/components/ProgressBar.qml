@@ -36,6 +36,7 @@ Rectangle {
     property int fillLevel: 0
     property string syncType // Wallet or Daemon
     property string syncText: qsTr("%1 blocks remaining: ").arg(syncType)
+    property bool warning: false // the status text is a problem (e.g. the wallet is not syncing)
     visible: false
     color: "transparent"
 
@@ -68,7 +69,7 @@ Rectangle {
             font.family: MonzeroComponents.Style.fontMedium.name
             font.pixelSize: 13
             font.bold: MonzeroComponents.Style.progressBarProgressTextBold
-            color: MonzeroComponents.Style.defaultFontColor
+            color: item.warning ? MonzeroComponents.Style.warningColor : MonzeroComponents.Style.defaultFontColor
             text: qsTr("Synchronizing %1").arg(syncType) + translationManager.emptyString
             height: 18
         }

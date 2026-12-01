@@ -181,3 +181,13 @@ function xmzPriceFromMarkets(resp) {
         return { error: "no last price" };
     return { price: last };
 }
+
+// How many wallet refreshes in a row finished with the wallet behind a synced node and no
+// higher than after the refresh before (lastHeight, -1 for none). wallet2 refreshes until it has
+// every block, so that only happens when the node does not give it blocks (another network's
+// node, a Monero node, get_blocks failing). Returns the new count.
+function stalledRefreshCount(count, daemonSynced, walletSynced, lastHeight, height) {
+    if (daemonSynced && !walletSynced && lastHeight >= 0 && height <= lastHeight)
+        return count + 1;
+    return 0;
+}

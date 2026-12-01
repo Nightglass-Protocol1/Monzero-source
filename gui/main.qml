@@ -76,6 +76,13 @@ ApplicationWindow {
     property int restoreHeight:0
     property bool daemonSynced: false
     property bool walletSynced: false
+    // A finished wallet refresh that left the wallet behind the node without any progress means
+    // the node does not give it blocks (another network's node, a Monero node, get_blocks
+    // failing). Two in a row (about 20 s) and the sidebar says so instead of a stale status.
+    property bool walletRefreshFinished: false
+    property int walletRefreshHeight: -1
+    property int walletStalledRefreshes: 0
+    readonly property bool walletSyncStalled: walletStalledRefreshes >= 2
     property int maxWindowHeight: (isAndroid || isIOS)? screenAvailableHeight : (screenAvailableHeight < 900)? 720 : 800;
     property bool daemonRunning: !persistentSettings.useRemoteNode && !disconnected
     property int daemonStartStopInProgress: 0
@@ -357,6 +364,7 @@ ApplicationWindow {
 
     function connectWallet(wallet) {
         currentWallet = wallet
+        resetWalletSyncWatch();
 
         walletName = usefulName(wallet.path)
 
@@ -404,6 +412,7 @@ ApplicationWindow {
         if (persistentSettings.useRemoteNode) {
             const remoteNode = remoteNodesModel.currentRemoteNode();
             currentDaemonAddress = remoteNode.address;
+            resetWalletSyncWatch();
             currentWallet.setDaemonLogin(remoteNode.username, remoteNode.password);
         } else {
             currentDaemonAddress = localDaemonAddress;
@@ -505,6 +514,7 @@ ApplicationWindow {
         leftPanel.networkStatus.connected = status
         if (status == Wallet.ConnectionStatus_Disconnected) {
             firstBlockSeen = 0;
+            resetWalletSyncWatch();
         }
 
         // Independent of walletInitialized: a Connecting notification can
@@ -712,6 +722,7 @@ ApplicationWindow {
             persistentSettings.useRemoteNode = true;
             const remoteNode = remoteNodesModel.currentRemoteNode();
             currentDaemonAddress = remoteNode.address;
+            resetWalletSyncWatch();
             currentWallet.setDaemonLogin(remoteNode.username, remoteNode.password);
             currentWallet.initAsync(
                 currentDaemonAddress,
@@ -753,6 +764,13 @@ ApplicationWindow {
             persistentSettings.getWalletProxyAddress());
         walletManager.setDaemonAddressAsync(currentDaemonAddress);
         firstBlockSeen = 0;
+        resetWalletSyncWatch();
+    }
+
+    function resetWalletSyncWatch() {
+        walletRefreshFinished = false;
+        walletRefreshHeight = -1;
+        walletStalledRefreshes = 0;
     }
 
     function onHeightRefreshed(bcHeight, dCurrentBlock, dTargetBlock) {
@@ -765,14 +783,31 @@ ApplicationWindow {
         daemonSynced = dCurrentBlock >= dTargetBlock && dTargetBlock != 1
         walletSynced = bcHeight >= dTargetBlock
 
+        if (walletRefreshFinished) {
+            walletRefreshFinished = false;
+            walletStalledRefreshes = Utils.stalledRefreshCount(walletStalledRefreshes, daemonSynced, walletSynced, walletRefreshHeight, bcHeight);
+            walletRefreshHeight = bcHeight;
+            if (walletSyncStalled)
+                console.log("wallet refresh made no progress at height " + bcHeight + " of " + dTargetBlock + " (" + walletStalledRefreshes + " times)");
+        }
+
         // Update progress bars
+        leftPanel.progressBar.warning = false;
         if(!daemonSynced) {
             leftPanel.daemonProgressBar.updateProgress(dCurrentBlock,dTargetBlock, dTargetBlock-firstBlockSeen);
             leftPanel.progressBar.updateProgress(0,dTargetBlock, dTargetBlock, qsTr("Waiting for daemon to sync"));
         } else {
             leftPanel.daemonProgressBar.updateProgress(dCurrentBlock,dTargetBlock, 0, qsTr("Daemon is synchronized (%1)").arg(dCurrentBlock.toFixed(0)));
-            if(walletSynced)
+            if (walletSyncStalled) {
+                leftPanel.progressBar.updateProgress(bcHeight, dTargetBlock, Math.max(blocksToSync, dTargetBlock - bcHeight),
+                    qsTr("Wallet not syncing: node sends no blocks"));
+                leftPanel.progressBar.warning = true;
+            } else if(walletSynced) {
                 leftPanel.progressBar.updateProgress(bcHeight,dTargetBlock,dTargetBlock-bcHeight, qsTr("Wallet is synchronized"))
+            } else {
+                // Behind the node: show the blocks left, never an old "synchronized"
+                leftPanel.progressBar.updateProgress(bcHeight, dTargetBlock, Math.max(blocksToSync, dTargetBlock - bcHeight));
+            }
         }
 
         // Update wallet sync progress
@@ -842,8 +877,10 @@ ApplicationWindow {
         // Daemon connected
         leftPanel.networkStatus.connected = currentWallet ? currentWallet.connected() : Wallet.ConnectionStatus_Disconnected
 
-        if (currentWallet)
+        if (currentWallet) {
+            walletRefreshFinished = true;
             currentWallet.refreshHeightAsync();
+        }
     }
 
     function startDaemon(flags){
