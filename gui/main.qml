@@ -107,7 +107,9 @@ ApplicationWindow {
     readonly property string localDaemonAddress : "127.0.0.1:" + getDefaultDaemonRpcPort(persistentSettings.nettype)
     property string currentDaemonAddress;
     property int disconnectedEpoch: 0
-    property int estimatedBlockchainSize: persistentSettings.pruneBlockchain ? 110 : 270 // GB
+    // Room the node needs in its data folder, in GB. The XMZ chain was 0.09 GB at height 42,492
+    // (2026-12-01); these leave room for years of growth (the old 270/110 were Monero's sizes).
+    property int estimatedBlockchainSize: persistentSettings.pruneBlockchain ? 5 : 10 // GB
     property alias viewState: rootItem.state
     property string prevSplashText;
     property bool splashDisplayedBeforeButtonRequest;
