@@ -89,6 +89,10 @@
 #include "dex/NativeQuoteCoordinator.h"
 #include "dex/SwapWalletSession.h"
 #include <memory>
+#ifdef Q_OS_WIN
+#include <boost/filesystem/path.hpp>
+#include <boost/locale.hpp>
+#endif
 #endif
 #ifdef QML_TESTS
 #include "QmlTestHarness.h"
@@ -182,6 +186,30 @@ bool isARM = false;
 int main(int argc, char *argv[])
 {
     Q_INIT_RESOURCE(translations);
+#ifdef Q_OS_LINUX
+    // HTTPS in the wallet core (price feed, Network::get) verifies servers with OpenSSL's default
+    // CA locations, which in this static build point to the build machine's OpenSSL folder: on
+    // Arch/CachyOS, Fedora and others nothing is there and every HTTPS request failed. Point
+    // OpenSSL at the distribution's CA bundle (it still verifies the chain and the host name);
+    // a user's own SSL_CERT_FILE / SSL_CERT_DIR is left alone.
+    if (qEnvironmentVariableIsEmpty("SSL_CERT_FILE") && qEnvironmentVariableIsEmpty("SSL_CERT_DIR")) {
+        for (const char *bundle : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                   "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/ssl/cert.pem",
+                                   "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"}) {
+            if (QFileInfo(QString::fromLatin1(bundle)).isFile()) {
+                qputenv("SSL_CERT_FILE", bundle);
+                break;
+            }
+        }
+    }
+#endif
+#ifdef Q_OS_WIN
+    // The wallet core keeps file paths as UTF-8 and converts them to UTF-16 for Windows; Boost
+    // filesystem does the same only once told to. Monero::Wallet::init tells it, but only when the
+    // log starts, after the GUI has already asked whether the last wallet exists: under a user
+    // folder like "C:\Users\Zoë" that check failed and the last wallet was never reopened.
+    boost::filesystem::path::imbue(boost::locale::generator().generate(""));
+#endif
 
 #ifdef QML_TESTS
     int qmlTestResult;
@@ -857,9 +885,19 @@ int main(int argc, char *argv[])
             const quint16 daemon=portOk && override ? override : quint16(mainnet ? 6175 : 16175);
             const auto root=QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(mainnet ? "dex/mainnet" : "dex/testnet");
             dexEngine.setJournalHelper(QCoreApplication::applicationDirPath()+QString::fromLatin1(BundledDexHelpers::journalRelativePath));
-            if (!dexEngine.configureDexWallets(root,rpc,QString::fromLatin1(rpcHash.result().toHex()),daemon,mainnet ? QString() : QStringLiteral("--testnet"),
-                    QCoreApplication::applicationDirPath()+QString::fromLatin1(BundledDexHelpers::evmRelativePath),QString::fromLatin1(BundledDexHelpers::evmSha256)))
-                qWarning("The DEX trading wallet could not start");
+            // Started once the event loop runs, after main.qml loaded: the page tells the engine
+            // which XMZ node the user chose (dexEngine.setXmzNode) first, so the trading wallets
+            // start on that node instead of starting on 127.0.0.1 and moving
+            const auto rpcSha256=QString::fromLatin1(rpcHash.result().toHex());
+            QTimer::singleShot(0,&dexEngine,[&dexEngine,root,rpc,rpcSha256,daemon,mainnet]{
+                if (!dexEngine.configureDexWallets(root,rpc,rpcSha256,daemon,mainnet ? QString() : QStringLiteral("--testnet"),
+                        QCoreApplication::applicationDirPath()+QString::fromLatin1(BundledDexHelpers::evmRelativePath),QString::fromLatin1(BundledDexHelpers::evmSha256)))
+                    qWarning("The DEX trading wallet could not start");
+            });
+        } else {
+            // Shipped with the app: gone or unreadable means an antivirus quarantine (or a partial unpack)
+            qWarning("The DEX trading wallet RPC is missing: %s",qPrintable(rpc));
+            dexEngine.setDexWalletRpcMissing(QDir::toNativeSeparators(rpc));
         }
         // The Monero (XMR) trading wallet, when Monero's own wallet RPC is installed with the app:
         // on the project's Monero node unless MONZERO_DEX_XMR_NODE (host:port) names another.
@@ -878,6 +916,11 @@ int main(int argc, char *argv[])
             if (!dexEngine.configureXmrWallets(root,xmrRpc,QString::fromLatin1(xmrHash.result().toHex()),node,xmrMainnet ? QString() : QStringLiteral("--stagenet"),
                     QCoreApplication::applicationDirPath()+QString::fromLatin1(BundledDexHelpers::evmRelativePath),QString::fromLatin1(BundledDexHelpers::evmSha256)))
                 qWarning("The DEX Monero wallet could not start");
+        } else {
+            // Windows Defender has quarantined Monero's wallet RPC as a false positive within
+            // seconds of unpacking: without it the XMR pairs cannot run, so the Exchange says why
+            qWarning("The DEX Monero wallet RPC is missing: %s",qPrintable(xmrRpc));
+            dexEngine.setXmrWalletRpcMissing(QDir::toNativeSeparators(xmrRpc));
         }
     }
     if (parser.isSet(dexBtcMarketOption)) {
@@ -1123,9 +1166,10 @@ int main(int argc, char *argv[])
 #endif
 
     // Get default account name
-    QString accountName = qgetenv("USER"); // mac/linux
+    // qEnvironmentVariable: the name as text (qgetenv gives Windows' ANSI bytes, "Zoë" became "Zo�")
+    QString accountName = qEnvironmentVariable("USER"); // mac/linux
     if (accountName.isEmpty())
-        accountName = qgetenv("USERNAME"); // Windows
+        accountName = qEnvironmentVariable("USERNAME"); // Windows
     if (accountName.isEmpty())
         accountName = "My Monzero Account";
 

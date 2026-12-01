@@ -70,9 +70,11 @@ if(MINGW)
     set(ICON ${PROJECT_SOURCE_DIR}/images/appicon.ico)
     set(ICON_RC ${CMAKE_CURRENT_BINARY_DIR}/icon.rc)
     set(ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/icon.o)
-    file(WRITE ${ICON_RC} "IDI_ICON1 ICON DISCARDABLE \"${ICON}\"")
+    # The icon, and a manifest that gives the program UTF-8 as its ANSI code page (see the file)
+    set(GUI_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/main/monzero-wallet-gui.manifest)
+    file(WRITE ${ICON_RC} "IDI_ICON1 ICON DISCARDABLE \"${ICON}\"\n1 24 \"${GUI_MANIFEST}\"\n")
     find_program(Qt5_WINDRES_EXECUTABLE NAMES windres x86_64-w64-mingw32-windres REQUIRED CMAKE_FIND_ROOT_PATH_BOTH)
-    add_custom_command(OUTPUT ${ICON_RES} COMMAND ${Qt5_WINDRES_EXECUTABLE} ${ICON_RC} ${ICON_RES} MAIN_DEPENDENCY ${ICON_RC})
+    add_custom_command(OUTPUT ${ICON_RES} COMMAND ${Qt5_WINDRES_EXECUTABLE} ${ICON_RC} ${ICON_RES} MAIN_DEPENDENCY ${ICON_RC} DEPENDS ${GUI_MANIFEST})
     list(APPEND RESOURCES ${ICON_RES})
 endif()
 
@@ -149,6 +151,11 @@ if(APPLE)
 endif()
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${Qt5Widgets_EXECUTABLE_COMPILE_FLAGS}")
+
+if(MINGW)
+    # DaemonManager: the node folder's and RPC key's access lists
+    target_link_libraries(monzero-wallet-gui advapi32)
+endif()
 
 target_link_libraries(monzero-wallet-gui
     epee

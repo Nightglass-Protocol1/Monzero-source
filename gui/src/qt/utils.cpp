@@ -81,9 +81,9 @@ bool fileWrite(QString path, QString data) {
 }
 
 QString getAccountName(){
-    QString accountName = qgetenv("USER"); // mac/linux
+    QString accountName = qEnvironmentVariable("USER"); // mac/linux
     if (accountName.isEmpty())
-        accountName = qgetenv("USERNAME"); // Windows
+        accountName = qEnvironmentVariable("USERNAME"); // Windows (text, not ANSI bytes)
     if (accountName.isEmpty())
         accountName = "My Monzero Account";
     return accountName;
