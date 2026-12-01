@@ -65,6 +65,10 @@ public:
     bool installed() const;
 
     static std::pair<quint8, QString> getNetworkTypeAndAddressFromFile(const QString &wallet);
+    // The network of a Monzero address by its first letters (F mainnet, K/L testnet, N/P stagenet)
+    static quint8 networkTypeOfAddress(const QString &address);
+    // A Monzero address of any network (not a Monero one)
+    static bool isMonzeroAddress(const QString &address);
 private:
 
 signals:

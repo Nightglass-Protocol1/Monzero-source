@@ -50,7 +50,15 @@ void IPC::bind(){
         // to the same pipe at the same time, but any connections will go to one of the server.
 #ifdef Q_OS_UNIX
         qDebug() << QString("Unable to start IPC server in \"%1\": \"%2\". Retrying.").arg(path).arg(this->m_server->errorString());
-        if(this->m_socketFile.exists()){
+        // Only a stale file is taken over. A copy of the app that still answers keeps its socket:
+        // removing it broke monzero: links for that copy, and they stopped working altogether
+        // once this second copy exited.
+        QLocalSocket probe;
+        probe.connectToServer(path, QIODevice::WriteOnly);
+        const bool live = probe.waitForConnected(500);
+        if (live)
+            probe.abort();
+        if(!live && this->m_socketFile.exists()){
             QFile file(path);
             file.remove();
 

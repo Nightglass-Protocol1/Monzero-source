@@ -114,11 +114,14 @@ void WalletKeysFilesModel::refresh(const QString &moneroAccountsDir, const QStri
     if (!legacyMoneroAccountsDir.isEmpty()
         && QDir::cleanPath(legacyMoneroAccountsDir) != QDir::cleanPath(moneroAccountsDir))
     {
-        this->findWallets(legacyMoneroAccountsDir);
+        // The Monero GUI's own folder (~/Monero/wallets): only wallets with a Monzero address.
+        // Real Monero wallets there were listed as "Mainnet wallet", and opening one wrote a
+        // Monzero cache next to it.
+        this->findWallets(legacyMoneroAccountsDir, true);
     }
 }
 
-void WalletKeysFilesModel::findWallets(const QString &moneroAccountsDir)
+void WalletKeysFilesModel::findWallets(const QString &moneroAccountsDir, bool monzeroAddressOnly)
 {
     QDirIterator it(moneroAccountsDir, QDirIterator::Subdirectories);
     while (it.hasNext())
@@ -137,6 +140,8 @@ void WalletKeysFilesModel::findWallets(const QString &moneroAccountsDir)
         auto networkTypeAndAddress = OSHelper::getNetworkTypeAndAddressFromFile(wallet);
         quint8 networkType = networkTypeAndAddress.first;
         QString address = networkTypeAndAddress.second;
+        if (monzeroAddressOnly && !OSHelper::isMonzeroAddress(address))
+            continue;
 
         this->addWalletKeysFile(WalletKeysFiles(wallet, networkType, std::move(address)));
     }

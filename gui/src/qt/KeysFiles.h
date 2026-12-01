@@ -73,7 +73,7 @@ public:
     Q_INVOKABLE void refresh(const QString &moneroAccountsDir, const QString &legacyMoneroAccountsDir);
     Q_INVOKABLE void clear();
 
-    void findWallets(const QString &moneroAccountsDir);
+    void findWallets(const QString &moneroAccountsDir, bool monzeroAddressOnly = false);
     void addWalletKeysFile(const WalletKeysFiles &walletKeysFile);
     int rowCount(const QModelIndex & parent = QModelIndex()) const;
 

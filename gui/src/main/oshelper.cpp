@@ -357,16 +357,31 @@ std::pair<quint8, QString> OSHelper::getNetworkTypeAndAddressFromFile(const QStr
         QString _address = QString(file.readAll());
         if(!_address.isEmpty()){
             address = _address;
-            if(address.startsWith("5") || address.startsWith("7")){
-                networkType = NetworkType::STAGENET;
-            } else if(address.startsWith("9") || address.startsWith("A")){
-                networkType = NetworkType::TESTNET;
-            }
+            networkType = networkTypeOfAddress(address);
         }
 
         file.close();
     }
     return std::make_pair(networkType, address);
+}
+
+// Monzero's address prefixes (core cryptonote_config.h): mainnet 86/87/88 give "F..", testnet
+// 111/112/113 "K.." (a subaddress may start "L"), stagenet 131/132/133 "Nu..", "P5..", "PF.."
+quint8 OSHelper::networkTypeOfAddress(const QString &address)
+{
+    const QString a = address.trimmed();
+    if (a.startsWith("K") || a.startsWith("L"))
+        return NetworkType::TESTNET;
+    if (a.startsWith("N") || a.startsWith("P"))
+        return NetworkType::STAGENET;
+    return NetworkType::MAINNET;
+}
+
+bool OSHelper::isMonzeroAddress(const QString &address)
+{
+    static const QString firsts = QStringLiteral("FKLNP");
+    const QString a = address.trimmed();
+    return !a.isEmpty() && firsts.contains(a.at(0));
 }
 
 quint8 OSHelper::getNetworkTypeFromFile(const QString &keysPath) const
