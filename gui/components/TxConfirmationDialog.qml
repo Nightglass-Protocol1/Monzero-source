@@ -33,6 +33,7 @@ import QtQuick.Layouts 1.1
 
 import "../components" as MonzeroComponents
 import "../js/Utils.js" as Utils
+import "../js/FeeCheck.js" as FeeCheck
 import FontAwesome 1.0
 
 Rectangle {
@@ -366,7 +367,11 @@ Rectangle {
                 spacing: 16
 
                 Text {
-                    property bool maliciousTxFee: parseFloat(root.transactionFee) > 0.01
+                    id: feeText
+                    // High = over 0.25 XMZ or at least 10% of the amount (js/FeeCheck.js); Monero's
+                    // 0.01 flagged almost every XMZ payment, also the cheap ones
+                    property var feeCheck: FeeCheck.check(root.transactionFee, root.transactionAmount)
+                    property bool maliciousTxFee: feeCheck.high
                     color: maliciousTxFee ? "red" : MonzeroComponents.Style.defaultFontColor
                     font.pixelSize: maliciousTxFee ? 20 : 15
                     text: {
@@ -378,7 +383,10 @@ Rectangle {
                                     return qsTr("Calculating fee") + "..." +  translationManager.emptyString;
                                 }
                             } else {
-                                return root.transactionFee + " XMZ" + (maliciousTxFee ? " (HIGH FEE)" : "")
+                                if (!maliciousTxFee) return root.transactionFee + " XMZ";
+                                return root.transactionFee + " XMZ (" + (feeCheck.percent >= 0
+                                    ? qsTr("HIGH FEE: %1% of the amount").arg(feeCheck.percent)
+                                    : qsTr("HIGH FEE")) + ")" + translationManager.emptyString;
                             }
                         } else {
                             return "";
@@ -394,6 +402,22 @@ Rectangle {
                     font.pixelSize: 15
                     text: showFiatConversion(root.transactionFee)
                 }
+            }
+
+            Item {
+                visible: feeHint.visible
+                width: 1
+                height: 1
+            }
+
+            Text {
+                id: feeHint
+                Layout.fillWidth: true
+                visible: !!root.transactionFee && feeText.maliciousTxFee
+                wrapMode: Text.WordWrap
+                color: "red"
+                font.pixelSize: 14
+                text: qsTr("Go back and choose the Automatic priority unless you mean to pay this: blocks are not full, so a higher priority does not confirm faster.") + translationManager.emptyString
             }
         }
 
