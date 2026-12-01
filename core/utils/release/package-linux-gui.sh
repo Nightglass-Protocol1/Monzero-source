@@ -102,6 +102,18 @@ if [[ -n ${MONERO_RELEASE:-} ]]; then
   monero_rpc="$(basename "$MONERO_RELEASE") sha256=$archive_sha"
 fi
 
+# Other coins: the Monzero Wallet desktop app (Cake Wallet fork), shown in the GUI's Wallets page.
+# OTHER_WALLETS_BUNDLE=<its Linux release bundle dir> (monzero_wallet + lib/ + data/) puts it under
+# wallets/; without it the page says other coins are not available in this download.
+other_wallets=none
+if [[ -n ${OTHER_WALLETS_BUNDLE:-} ]]; then
+  [[ -x $OTHER_WALLETS_BUNDLE/monzero_wallet && -d $OTHER_WALLETS_BUNDLE/lib && -d $OTHER_WALLETS_BUNDLE/data ]] || {
+    echo "Not a Monzero Wallet bundle: $OTHER_WALLETS_BUNDLE" >&2; exit 2; }
+  cp -a --no-preserve=ownership "$OTHER_WALLETS_BUNDLE" "$package_dir/wallets"
+  chmod -R u+rwX,go+rX,go-w "$package_dir/wallets"
+  other_wallets="${OTHER_WALLETS_LABEL:-bundled} monzero_wallet_sha256=$(sha256sum "$package_dir/wallets/monzero_wallet" | cut -d' ' -f1)"
+fi
+
 {
   echo "package=$package_name"
   echo "source_commit=$source_commit"
@@ -114,6 +126,7 @@ fi
   echo "assets_consensus_enabled=false"
   echo "native_ticker=XMZ"
   echo "monero_wallet_rpc=$monero_rpc"
+  echo "other_wallets_app=$other_wallets"
 } > "$package_dir/BUILD-MANIFEST.txt"
 
 (
