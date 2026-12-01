@@ -227,7 +227,7 @@ Rectangle {
                 Layout.maximumWidth: 100
                 labelText: qsTr("Currency") + translationManager.emptyString
                 labelFontSize: 14
-                currentIndex: persistentSettings.fiatPriceCurrency === "xmrusd" ? 0 : 1
+                currentIndex: 0
                 dataModel: fiatPriceCurrencyModel
                 onChanged: {
                     var obj = dataModel.get(currentIndex);
@@ -320,13 +320,10 @@ Rectangle {
 
     ListModel {
         id: fiatPriceCurrencyModel
+        // USD only: XMZ is priced from its USDT market; no market quotes XMZ in EUR
         ListElement {
             data: "xmrusd"
             column1: "USD"
-        }
-        ListElement {
-            data: "xmreur"
-            column1: "EUR"
         }
     }
 
@@ -340,7 +337,8 @@ Rectangle {
             if (!apis.hasOwnProperty(api))
                continue;
 
-            fiatPriceProvidersModel.append({"column1": Utils.capitalize(api), "data": api});
+            var name = appWindow.fiatPriceProviderNames[api] || Utils.capitalize(api);
+            fiatPriceProvidersModel.append({"column1": name, "data": api});
 
             if(api === persistentSettings.fiatPriceProvider)
                 fiatPriceProviderDropDown.currentIndex = i;

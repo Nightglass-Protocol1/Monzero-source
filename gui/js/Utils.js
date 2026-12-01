@@ -154,3 +154,30 @@ function uriAmountText(text) {
     var m = /^(\d{1,9})(?:\.(\d{1,11}))?$/.exec(t);
     return m ? t : "";
 }
+
+// XMZ for a fiat amount at a price in fiat per XMZ, as text with 11 decimals at most (the wallet
+// cannot parse a 12th), trailing zeros removed. "" when the price or amount is not usable.
+function xmzForFiat(fiatAmount, price) {
+    var a = Number(fiatAmount), p = Number(price);
+    if (!isFinite(a) || a < 0 || !isFinite(p) || p <= 0)
+        return "";
+    return removeTrailingZeros((a / p).toFixed(XMZ_DECIMALS));
+}
+
+// The XMZ price from monzero.org/markets/xmz.php ({pair: "XMZ/USDT", last, stale, ...}, the last
+// NoirTrade trade in USDT). Returns {price} or {error}. Out-of-date or odd figures are refused, so
+// the wallet shows "?.??" rather than an old or wrong value.
+function xmzPriceFromMarkets(resp) {
+    if (!resp || typeof resp !== "object")
+        return { error: "no data" };
+    if (resp.error)
+        return { error: String(resp.error) };
+    if (resp.pair !== "XMZ/USDT")
+        return { error: "unexpected pair " + resp.pair };
+    if (resp.stale === true)
+        return { error: "price is out of date" };
+    var last = Number(resp.last);
+    if (typeof resp.last !== "number" || !isFinite(last) || last <= 0)
+        return { error: "no last price" };
+    return { price: last };
+}

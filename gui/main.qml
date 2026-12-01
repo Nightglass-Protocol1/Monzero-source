@@ -108,21 +108,17 @@ ApplicationWindow {
     property int backgroundSyncType: Wallet.BackgroundSync_Off;
     property bool isQuitting: false
 
-    // fiat price conversion
+    // fiat price conversion (off by default). The only source is monzero.org/markets/xmz.php: the
+    // last XMZ/USDT trade on NoirTrade, where XMZ trades. It is quoted in USD only, as no market
+    // gives an XMZ/EUR price. The old Kraken (no XMZ pair), CoinGecko (Monero's price) and
+    // CryptoCompare ("XMZ" there is another coin) sources reported wrong or no prices.
+    // The currency keys keep their old "xmr" names so saved settings still match.
     property real fiatPrice: 0
+    readonly property string fiatPriceDefaultProvider: "monzero"
     property var fiatPriceAPIs: {
         return {
-            "kraken": {
-                "xmrusd": "https://api.kraken.com/0/public/Ticker?pair=XMZUSD",
-                "xmreur": "https://api.kraken.com/0/public/Ticker?pair=XMZEUR"
-            },
-            "coingecko": {
-                "xmrusd": "https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd",
-                "xmreur": "https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=eur"
-            },
-            "cryptocompare": {
-                "xmrusd": "https://min-api.cryptocompare.com/data/price?fsym=XMZ&tsyms=USD",
-                "xmreur": "https://min-api.cryptocompare.com/data/price?fsym=XMZ&tsyms=EUR",
+            "monzero": {
+                "xmrusd": "https://monzero.org/markets/xmz.php"
             }
         }
     }
@@ -139,6 +135,7 @@ ApplicationWindow {
         middlePanel.state = page
         leftPanel.selectItem(page)
     }
+    property var fiatPriceProviderNames: { return { "monzero": "monzero.org (NoirTrade)" } }
 
     function lock() {
         if (currentWallet && currentWallet.getBackgroundSyncType() != Wallet.BackgroundSync_Off) {
@@ -1439,30 +1436,15 @@ ApplicationWindow {
 
     function fiatApiParseTicker(url, resp, currency){
         // parse & validate incoming JSON
-        if(url.startsWith("https://api.kraken.com/0/")){
-            if(resp.hasOwnProperty("error") && resp.error.length > 0 || !resp.hasOwnProperty("result")){
-                appWindow.fiatApiError("Kraken API has error(s)");
-                return;
+        if(url === appWindow.fiatPriceAPIs["monzero"]["xmrusd"]){
+            var r = Utils.xmzPriceFromMarkets(resp);
+            if (r.error) {
+                appWindow.fiatApiError("monzero.org price: " + r.error);
+                return 0;
             }
-
-            var key = currency === "xmreur" ? "XXMZZEUR" : "XXMZZUSD";
-            var ticker = resp.result[key]["c"][0];
-            return ticker;
-        } else if(url.startsWith("https://api.coingecko.com/api/v3/")){
-            var key = currency === "xmreur" ? "eur" : "usd";
-            if(!resp.hasOwnProperty("monero") || !resp["monero"].hasOwnProperty(key)){
-                appWindow.fiatApiError("Coingecko API has error(s)");
-                return;
-            }
-            return resp["monero"][key];
-        } else if(url.startsWith("https://min-api.cryptocompare.com/data/")){
-            var key = currency === "xmreur" ? "EUR" : "USD";
-            if(!resp.hasOwnProperty(key)){
-                appWindow.fiatApiError("cryptocompare API has error(s)");
-                return;
-            }
-            return resp[key];
+            return r.price;
         }
+        return 0;
     }
 
     function fiatApiGetCurrency(url) {
@@ -1483,8 +1465,10 @@ ApplicationWindow {
     }
 
     function fiatApiJsonReceived(url, resp, error) {
+        // Any failure clears the price, so an old or wrong value is never shown as current
         if (error) {
             appWindow.fiatApiError(error);
+            appWindow.fiatApiClearPrice();
             return;
         }
 
@@ -1492,6 +1476,7 @@ ApplicationWindow {
             resp = JSON.parse(resp);
         } catch (e) {
             appWindow.fiatApiError("bad JSON: " + e);
+            appWindow.fiatApiClearPrice();
             return;
         }
 
@@ -1499,12 +1484,14 @@ ApplicationWindow {
         var currency = appWindow.fiatApiGetCurrency(url);
         if(typeof currency == "undefined"){
             appWindow.fiatApiError("could not get currency");
+            appWindow.fiatApiClearPrice();
             return;
         }
 
         var ticker = appWindow.fiatApiParseTicker(url, resp, currency);
-        if(ticker <= 0){
+        if(!(ticker > 0)){
             appWindow.fiatApiError("could not get ticker");
+            appWindow.fiatApiClearPrice();
             return;
         }
 
@@ -1518,17 +1505,14 @@ ApplicationWindow {
         if(!persistentSettings.fiatPriceEnabled)
             return;
 
-        var userProvider = persistentSettings.fiatPriceProvider;
-        if(!appWindow.fiatPriceAPIs.hasOwnProperty(userProvider)){
-            appWindow.fiatApiError("provider \"" + userProvider + "\" not implemented");
-            return;
-        }
-
-        var provider = appWindow.fiatPriceAPIs[userProvider];
+        // Settings saved by older versions may name a removed source (kraken, coingecko,
+        // cryptocompare) or EUR: move them to the one source and USD.
+        if(!appWindow.fiatPriceAPIs.hasOwnProperty(persistentSettings.fiatPriceProvider))
+            persistentSettings.fiatPriceProvider = appWindow.fiatPriceDefaultProvider;
+        var provider = appWindow.fiatPriceAPIs[persistentSettings.fiatPriceProvider];
+        if(!provider.hasOwnProperty(persistentSettings.fiatPriceCurrency))
+            persistentSettings.fiatPriceCurrency = "xmrusd";
         var userCurrency = persistentSettings.fiatPriceCurrency;
-        if(!provider.hasOwnProperty(userCurrency)){
-            appWindow.fiatApiError("currency \"" + userCurrency + "\" not implemented");
-        }
 
         var url = provider[userCurrency];
         network.getJSON(url, fiatApiJsonReceived);
@@ -1538,8 +1522,6 @@ ApplicationWindow {
         switch (persistentSettings.fiatPriceCurrency) {
             case "xmrusd":
                 return "USD";
-            case "xmreur":
-                return "EUR";
             default:
                 console.error("unsupported currency", persistentSettings.fiatPriceCurrency);
                 return "UNSUPPORTED";
@@ -1561,7 +1543,16 @@ ApplicationWindow {
             fiatApiError("Invalid ticker value: " + ticker);
             return "?.??";
         }
-        return (amount / ticker).toFixed(12);
+        // 11 decimals: XMZ has 11, and the wallet cannot parse a 12th
+        return Utils.xmzForFiat(amount, ticker) || "?.??";
+    }
+
+    function fiatApiClearPrice() {
+        if (appWindow.fiatPrice !== 0) {
+            appWindow.fiatPrice = 0;
+            if (currentWallet)
+                appWindow.updateBalance();
+        }
     }
 
     function fiatApiUpdateBalance(balance){
@@ -1759,7 +1750,7 @@ ApplicationWindow {
 
         property bool fiatPriceEnabled: false
         property bool fiatPriceToggle: false
-        property string fiatPriceProvider: "kraken"
+        property string fiatPriceProvider: "monzero"
         property string fiatPriceCurrency: "xmrusd"
 
         property string proxyAddress: "127.0.0.1:9050"
