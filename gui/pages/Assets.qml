@@ -11,7 +11,8 @@ Rectangle {
     id: root
     color: "transparent"
     property alias assetsHeight: mainLayout.height
-    property bool assetProtocolActive: currentWallet ? currentWallet.useForkRules(17, 0) : false
+    // Assets are hard fork 18 (core HF_VERSION_MONZERO_ASSETS); 17 is the LWMA fork mainnet runs
+    property bool assetProtocolActive: currentWallet ? currentWallet.useForkRules(18, 0) : false
 
     // ------------------------------------------------------------ Studio state
     // Mirrors the website Studio (monzero.org/app): the metadata hash is the
@@ -390,7 +391,8 @@ Rectangle {
 
         MonzeroComponents.WarningBox {
             Layout.fillWidth: true
-            visible: currentWallet && !root.assetTransfersAvailable
+            // Only once assets could exist on the network; until then the box below says it all
+            visible: currentWallet && root.assetProtocolActive && !root.assetTransfersAvailable
             text: qsTr("This wallet version does not support asset transfers or burns.") + translationManager.emptyString
         }
 
@@ -1008,7 +1010,7 @@ Rectangle {
                                 color: MonzeroComponents.Style.defaultFontColor
                                 text: (root.assetProtocolActive
                                        ? qsTr("Issuing always shows a transaction confirmation before anything is signed or sent.")
-                                       : qsTr("Issuing unlocks when assets activate. Save the metadata now and keep it with your artwork.")) + translationManager.emptyString
+                                       : qsTr("Issuing is not available on the Monzero network. Save the metadata now and keep it with your artwork.")) + translationManager.emptyString
                             }
                             MonzeroComponents.StandardButton {
                                 text: qsTr("Issue on chain") + translationManager.emptyString
