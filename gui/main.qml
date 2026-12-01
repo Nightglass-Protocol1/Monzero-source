@@ -106,6 +106,18 @@ ApplicationWindow {
     // synced. 127.0.0.1 behaves identically to localhost on Linux.
     readonly property string localDaemonAddress : "127.0.0.1:" + getDefaultDaemonRpcPort(persistentSettings.nettype)
     property string currentDaemonAddress;
+    onCurrentDaemonAddressChanged: dexFollowXmzNode(currentDaemonAddress)
+
+    // The DEX's XMZ trading wallets use the node the user chose. Only a mainnet node: the published
+    // DEX trades on mainnet, and a testnet/stagenet wallet must not move its trading wallets there.
+    function dexFollowXmzNode(address) {
+        if (typeof dexEngine === "undefined" || !dexEngine || typeof dexEngine.setXmzNode !== "function")
+            return;
+        if (parseInt(persistentSettings.nettype) !== NetworkType.MAINNET || !address)
+            return;
+        if (!dexEngine.setXmzNode(address))
+            console.log("DEX trading wallets keep their node; not usable: " + address);
+    }
     property int disconnectedEpoch: 0
     // Room the node needs in its data folder, in GB. The XMZ chain was 0.09 GB at height 42,492
     // (2026-12-01); these leave room for years of growth (the old 270/110 were Monero's sizes).
@@ -800,9 +812,10 @@ ApplicationWindow {
             leftPanel.progressBar.updateProgress(0,dTargetBlock, dTargetBlock, qsTr("Waiting for daemon to sync"));
         } else {
             leftPanel.daemonProgressBar.updateProgress(dCurrentBlock,dTargetBlock, 0, qsTr("Daemon is synchronized (%1)").arg(dCurrentBlock.toFixed(0)));
-            if (walletSyncStalled) {
+            var refreshError = currentWallet && currentWallet.refreshError ? currentWallet.refreshError : "";
+            if (walletSyncStalled || refreshError !== "") {
                 leftPanel.progressBar.updateProgress(bcHeight, dTargetBlock, Math.max(blocksToSync, dTargetBlock - bcHeight),
-                    qsTr("Wallet not syncing: node sends no blocks"));
+                    refreshError !== "" ? qsTr("Wallet not syncing: %1").arg(refreshError) : qsTr("Wallet not syncing: node sends no blocks"));
                 leftPanel.progressBar.warning = true;
             } else if(walletSynced) {
                 leftPanel.progressBar.updateProgress(bcHeight,dTargetBlock,dTargetBlock-bcHeight, qsTr("Wallet is synchronized"))
@@ -1625,6 +1638,8 @@ ApplicationWindow {
 
     Component.onCompleted: {
         dexSendOwnWallets()
+        // Before the trading wallets start (they start once the event loop runs)
+        dexFollowXmzNode(persistentSettings.useRemoteNode ? remoteNodesModel.currentRemoteNode().address : localDaemonAddress)
         if (typeof dexEngine !== "undefined" && dexEngine && typeof dexEngine.setAutoApproveEvmTrades === "function") dexEngine.setAutoApproveEvmTrades(persistentSettings.dexAutoApprove)
         if (screenAvailableWidth > width) {
             x = (screenAvailableWidth - width) / 2;
@@ -2038,6 +2053,8 @@ ApplicationWindow {
                     confirmationDialog.text  += qsTr("Warning: There's only %1 GB available on the device. Blockchain requires ~%2 GB of data.").arg(validator.storageAvailable).arg(estimatedBlockchainSize) + "\n\n"
                 else
                     confirmationDialog.text  += qsTr("Note: There's %1 GB available on the device. Blockchain requires ~%2 GB of data.").arg(validator.storageAvailable).arg(estimatedBlockchainSize) + "\n\n"
+                if(validator.unsupportedPath)
+                    confirmationDialog.text  += qsTr("Error: the node cannot use a folder whose path has letters outside A-Z (such as é, ö or non-Latin letters). Choose a folder like C:\\MonzeroData.") + "\n\n"
                 if(!validator.lmdbExists)
                     confirmationDialog.text  += qsTr("Note: lmdb folder not found. A new folder will be created.") + "\n\n"
 
@@ -2045,7 +2062,8 @@ ApplicationWindow {
 
                 // Continue
                 confirmationDialog.onAcceptedCallback = function() {
-                    persistentSettings.blockchainDataDir = dataDir
+                    if (!validator.unsupportedPath)
+                        persistentSettings.blockchainDataDir = dataDir
                 }
 
                 // Cancel
