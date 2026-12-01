@@ -35,6 +35,7 @@ import QtQuick.Dialogs 1.2
 import moneroComponents.Clipboard 1.0
 import moneroComponents.WalletManager 1.0
 import "../components" as MonzeroComponents
+import "../js/Utils.js" as Utils
 
 Rectangle {
     property alias signHeight: mainLayout.height
@@ -338,7 +339,7 @@ Rectangle {
                 labelText: qsTr("Address") + translationManager.emptyString
                 addressValidation: true
                 placeholderFontSize: 16
-                placeholderText: qsTr("Enter the Monzero Address (example: 44AFFq5kSiGBoZ...)") + translationManager.emptyString
+                placeholderText: qsTr("Enter the Monzero address (it starts with %1)").arg(Utils.addressStartHint(persistentSettings.nettype)) + translationManager.emptyString
                 wrapMode: Text.WrapAnywhere
                 text: ''
             }

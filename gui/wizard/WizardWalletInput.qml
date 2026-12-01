@@ -69,7 +69,12 @@ GridLayout {
         walletName.text = Wizard.unusedWalletName(appWindow.accountsDir, defaultAccountName, walletManager);
     }
 
+    // Side by side, the name keeps a third of the row: a long folder path in the location
+    // field must not squash the name field (each column's width no longer follows its text).
     ColumnLayout {
+        Layout.fillWidth: !rowLayout || !walletLocationColumn.visible
+        Layout.preferredWidth: rowLayout && walletLocationColumn.visible ? Math.max(160, Math.round((grid.width - grid.columnSpacing) / 3)) : -1
+
         MonzeroComponents.LineEdit {
             id: walletName
             Layout.fillWidth: true
@@ -144,7 +149,10 @@ GridLayout {
     }
 
     ColumnLayout {
+        id: walletLocationColumn
         visible: appWindow.walletMode >= 2
+        Layout.fillWidth: true
+        Layout.preferredWidth: rowLayout ? 0 : -1
 
         MonzeroComponents.LineEdit {
             id: walletLocation

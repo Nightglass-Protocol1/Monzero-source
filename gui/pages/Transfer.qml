@@ -422,11 +422,8 @@ Rectangle {
                                 placeholderText: {
                                     if(persistentSettings.nettype == NetworkType.MAINNET){
                                         return "F.. / monzero:.. / OpenAlias";
-                                    } else if (persistentSettings.nettype == NetworkType.STAGENET){
-                                        return "F.. / monzero:..";
-                                    } else if(persistentSettings.nettype == NetworkType.TESTNET){
-                                        return "F.. / monzero:..";
                                     }
+                                    return Utils.addressStartHint(persistentSettings.nettype) + " / monzero:..";
                                 }
                                 onTextChanged: {
                                     const parsed = walletManager.parse_uri_to_object(text);

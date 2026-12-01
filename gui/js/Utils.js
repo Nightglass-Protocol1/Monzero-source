@@ -182,6 +182,14 @@ function xmzPriceFromMarkets(resp) {
     return { price: last };
 }
 
+// How Monzero addresses start on each network (core cryptonote_config.h base58 prefixes):
+// mainnet 86/87/88 -> F; testnet 111/112/113 -> K (a few subaddresses L); stagenet 131 -> Nu,
+// integrated 132 -> P5, subaddress 133 -> PF. nettype: 0 mainnet, 1 testnet, 2 stagenet.
+function addressStartHint(nettype) {
+    var n = Number(nettype);
+    return n === 1 ? "K.." : n === 2 ? "Nu.. / P.." : "F..";
+}
+
 // How many wallet refreshes in a row finished with the wallet behind a synced node and no
 // higher than after the refresh before (lastHeight, -1 for none). wallet2 refreshes until it has
 // every block, so that only happens when the node does not give it blocks (another network's
