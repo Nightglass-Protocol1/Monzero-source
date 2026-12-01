@@ -34,6 +34,14 @@ Monero (XMR)
   about an hour (the XMR lock needs 10 Monero blocks and independent nodes to confirm it).
   XMR/XMZ is two swaps, with a stop between them.
 
+Other coins (Wallets page)
+  "Wallets" in the menu shows your Monero, Bitcoin, Litecoin, Ethereum, Solana and other
+  coins, kept by the Monzero Wallet app in wallets/ (it opens in its own window). You unlock,
+  receive and send there; the page only reads balances, history and addresses. The app needs
+  glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39 or later). On an older system the
+  page says so, and everything else here works as before. The 64-bit ARM (Raspberry Pi)
+  download has no wallets/ folder: there the page says other coins are not available.
+
 Your own look
   Settings > Layout > Appearance: colour sets, your own colours and a picture on the wallet card.
 
@@ -46,6 +54,7 @@ Check what you downloaded
   The archive's own SHA-256 is published in the signed release file on
   https://monzero.org/download/.
 
-Needs: a 64-bit Intel or AMD PC and glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later).
+Needs: a 64-bit Intel or AMD PC and glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later);
+the Wallets page (other coins) needs glibc 2.38 or newer.
 The wallet window uses X11; on a Wayland desktop it runs through XWayland, which desktops
 start for you.
