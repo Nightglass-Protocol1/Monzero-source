@@ -51,6 +51,8 @@ bool privateDir(const QString &path) {
 DexWalletService::DexWalletService(QObject *parent):QObject(parent) {
     m_poll.setInterval(30000);
     connect(&m_poll,&QTimer::timeout,this,[this]{refresh();});
+    m_restartRetry.setSingleShot(true);m_restartRetry.setInterval(5000);
+    connect(&m_restartRetry,&QTimer::timeout,this,[this]{restartWhenIdle();});
 }
 DexWalletService::~DexWalletService() {stop();}
 
@@ -64,6 +66,41 @@ bool DexWalletService::setCoin(const QString &coin,const QString &daemonHost) {
     static const QRegularExpression host("\\A[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\\z");
     if (m_state!="unconfigured" || (coin!="xmz" && coin!="xmr") || !host.match(daemonHost).hasMatch()) return false;
     m_coin=coin;m_daemonHost=daemonHost;return true;
+}
+
+bool DexWalletService::setDaemon(const QString &host,quint16 port) {
+    static const QRegularExpression name("\\A[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\\z");
+    if (m_state=="unconfigured" || port==0 || !name.match(host).hasMatch()) return false;
+    const quint16 connect=port==m_daemonPort ? 0 : port;
+    if (host==m_daemonHost && connect==m_connectPort) return true;
+    m_daemonHost=host;m_connectPort=connect;
+    qWarning("DEX wallets: node %s",qPrintable(daemonAddress()));
+    // Not started yet: start() uses it. Running: move once nothing depends on the services.
+    if (m_state!="configured") {m_restartWanted=true;restartWhenIdle();}
+    return true;
+}
+
+void DexWalletService::restartWhenIdle() {
+    if (!m_restartWanted || m_restarting) return;
+    if (m_state=="configured" || m_state=="unconfigured") {m_restartWanted=false;return;}
+    if (m_stopping) return;   // the app is closing
+    if (!m_trades.isEmpty() || m_running>0 || (m_idle && !m_idle())) {m_restartRetry.start();return;}
+    m_restartWanted=false;m_restarting=true;
+    QList<QPointer<SwapWalletRpcProcess>> old{m_main,m_claim,m_observer};
+    stop();
+    m_state="starting";m_wallet={};emit changed();
+    startWhenStopped(old,0);
+}
+
+void DexWalletService::startWhenStopped(QList<QPointer<SwapWalletRpcProcess>> old,int tries) {
+    bool running=false;
+    for (const auto &s:old) if (s && s->processId()!=0) running=true;
+    if (running && tries<240) {QTimer::singleShot(250,this,[this,old,tries]{startWhenStopped(old,tries+1);});return;}
+    m_restarting=false;
+    if (running) {m_state="failed";m_error=tr("The DEX wallet service could not be moved to the new node; restart the app.");emit changed();return;}
+    for (const auto &s:old) if (s) s->deleteLater();
+    m_state="stopped";
+    start();
 }
 
 bool DexWalletService::configure(const QString &root,const QString &walletRpc,const QString &walletRpcSha256,quint16 daemonPort,
@@ -155,6 +192,7 @@ bool DexWalletService::startService(const QString &name,const QString &id,QPoint
     auto *service=new SwapWalletRpcProcess(this);
     slot=service;port=keptPort(portPath,freePort());
     service->setNetworkFlag(m_networkFlag);service->setDaemonHost(m_daemonHost);
+    if (m_connectPort) service->setDaemonPort(m_connectPort);
     if (m_coin=="xmr") service->setMoneroWallet();
     const auto pidPath=m_root+"/"+name+".pid";
     connect(service,&SwapWalletRpcProcess::processStarted,this,[this,service,name,listening,pidPath]{
@@ -163,6 +201,8 @@ bool DexWalletService::startService(const QString &name,const QString &id,QPoint
         auto *wait=new QTimer(this);wait->setInterval(250);
         auto tries=std::make_shared<int>(0);
         connect(wait,&QTimer::timeout,this,[this,wait,tries,service,name,listening]{
+            // A service replaced by a restart (moved to another node) no longer reports
+            if (service!=m_main.data() && service!=m_claim.data() && service!=m_observer.data()) {wait->stop();wait->deleteLater();return;}
             if (QFile::exists(service->loginFile())) {wait->stop();wait->deleteLater();listening();return;}
             if (++*tries>240) {
                 wait->stop();wait->deleteLater();m_state="failed";m_error=tr("The DEX wallet service did not start.");
@@ -313,6 +353,7 @@ void DexWalletService::tradeService(const QString &tradeDir,const QString &trade
     auto *service=new SwapWalletRpcProcess(this);
     const auto port=keptPort(tradeDir+"/swap-service.port",freePort());
     service->setNetworkFlag(m_networkFlag);service->setDaemonHost(m_daemonHost);
+    if (m_connectPort) service->setDaemonPort(m_connectPort);
     if (m_coin=="xmr") service->setMoneroWallet();
     connect(service,&SwapWalletRpcProcess::processStarted,this,[this,service,tradeDir,port,done]{
         writePid(tradeDir+"/swap-service.pid",service->processId());

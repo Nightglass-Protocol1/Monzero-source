@@ -345,6 +345,14 @@ public:
                              const QString &networkFlag,const QString &helper,const QString &helperSha256);
     QVariantMap dexWalletStatus() const;
     DexWalletService *dexWallets() const {return m_dexWallets;}
+    // The XMZ node the GUI uses ("host:port"): the XMZ trading wallets read the chain from it too
+    // (before they start, or once no trade depends on them). A non-loopback node stays untrusted.
+    // Ignored when MONZERO_DEX_XMZ_DAEMON_PORT pins the node (test rigs).
+    Q_INVOKABLE bool setXmzNode(const QString &address);
+    // The wallet RPC this app trades with is not installed (missing or quarantined): the Exchange
+    // says so instead of waiting for trading to start
+    void setDexWalletRpcMissing(const QString &path);
+    void setXmrWalletRpcMissing(const QString &path);
     // The app's Monero (XMR) trading wallet: Monero's own wallet RPC (installed with the app) on a
     // Monero node (`host:port`; the project's own by default). Like the XMZ trading wallet, the
     // user moves XMR in and out of it; XMR trades lock from it and pay into it.
@@ -696,6 +704,10 @@ private:
     DexWalletService *m_dexWallets=nullptr;
     DexWalletService *m_xmrWallets=nullptr;
     QString m_evmAccount,m_keysMessage;
+    bool m_keysPasswordWrong=false;   // m_keysMessage is about the password (not another failure)
+    QString m_xmzNodeHost;quint16 m_xmzNodePort=0;   // asked for before the trading wallets were configured
+    QString m_dexRpcMissing,m_xmrRpcMissing;
+    bool dexWalletsIdle() const;
     QMetaObject::Connection m_accountsConn;   // one-shot: the store path pulls the EVM address from the helper
     bool m_keysBusy=false;
     QString m_keysSetupPassword;

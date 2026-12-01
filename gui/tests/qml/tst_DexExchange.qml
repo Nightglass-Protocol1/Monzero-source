@@ -318,6 +318,48 @@ Item {
             engine.dexWalletStatus = w0
             app.walletPassword = ""
         }
+        // Windows under a user folder like "C:\\Users\\Zoë": the trading wallet could not create its
+        // wallet. The page says so instead of "set up with their own password" / "still starting".
+        function test_a_failed_trading_wallet_says_why() {
+            var w0 = engine.dexWalletStatus
+            app.walletPassword = "wallet-pw"
+            ex.triedWalletPassword = true; ex.typedPassword = false
+            var w = JSON.parse(JSON.stringify(w0))
+            w.state = "failed"; w.error = "failed to generate wallet keys file"; w.keysReady = false; w.keysExist = true
+            w.keysMessage = "Your trading keys are ready, but the trading wallet could not start: failed to generate wallet keys file"
+            w.keysPasswordWrong = false
+            engine.dexWalletStatus = w
+            compare(ex.blockedReason, "The trading wallet could not start: failed to generate wallet keys file")
+            var shown = false, wrongPassword = false
+            var walk = function (item) {
+                if (item.text !== undefined && item.visible) {
+                    if (String(item.text) === w.keysMessage) shown = true
+                    if (String(item.text).indexOf("set up with their own password") >= 0) wrongPassword = true
+                }
+                for (var i = 0; i < item.children.length; ++i) walk(item.children[i])
+            }
+            walk(ex)
+            verify(shown, "the real error is shown after the quiet try with the wallet password")
+            verify(!wrongPassword, "no talk of another password")
+            // A real wrong password after the quiet try: the old hint, and the message waits for a typed password
+            w.state = "ready"; w.keysMessage = "The trading keys could not be unlocked; check the password."; w.keysPasswordWrong = true
+            engine.dexWalletStatus = JSON.parse(JSON.stringify(w))
+            shown = false; wrongPassword = false
+            walk(ex)
+            verify(wrongPassword)
+            verify(!shown)
+            engine.dexWalletStatus = w0
+            app.walletPassword = ""; ex.triedWalletPassword = false
+        }
+        function test_a_quarantined_monero_wallet_rpc_is_reported() {
+            verify(!find(ex, "xmrMissing").visible)
+            var x0 = engine.xmrWalletStatus
+            engine.xmrWalletStatus = { state: "unconfigured", missing: true, error: "Monero (XMR) pairs are unavailable: C:\\M\\monero-wallet-rpc.exe is missing from the app's folder." }
+            verify(find(ex, "xmrMissing").visible)
+            compare(find(ex, "xmrMissing").text, "Monero (XMR) pairs are unavailable: C:\\M\\monero-wallet-rpc.exe is missing from the app's folder.")
+            engine.xmrWalletStatus = x0
+            verify(!find(ex, "xmrMissing").visible)
+        }
         function test_bought_xmz_moves_on_to_the_main_wallet_when_nothing_needs_it() {
             ex.homeAtoms = 0; ex.homeSeen = ({})
             engine.evmTrades = [ { tradeDir: "/t/a", tradeId: "0x1", role: "owner", stage: "Locked", done: false, xmzAmount: "800000000000000" } ]

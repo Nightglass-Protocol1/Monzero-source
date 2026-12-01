@@ -231,6 +231,7 @@ DexEngine::DexEngine(QObject *parent) : QObject(parent),
     connect(m_xmrWallets,&DexWalletService::changed,this,&DexEngine::xmrWalletChanged);
     connect(m_xmrWallets,&DexWalletService::changed,this,&DexEngine::setUpXmrMarkets);
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::dexWalletChanged);
+    m_dexWallets->setIdleCheck([this]{return dexWalletsIdle();});
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::setUpEvmMarkets);
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::setUpUtxoMarket);
     connect(m_btcMarket,&BtcMarketJob::changed,this,&DexEngine::btcMarketChanged);
@@ -1607,7 +1608,41 @@ bool DexEngine::returnEvmFunds(int chainId,const QString &address) {
 }
 bool DexEngine::configureDexWallets(const QString &root,const QString &walletRpc,const QString &walletRpcSha256,quint16 daemonPort,
         const QString &networkFlag,const QString &helper,const QString &helperSha256) {
-    return m_dexWallets->configure(root,walletRpc,walletRpcSha256,daemonPort,networkFlag,helper,helperSha256) && m_dexWallets->start();
+    if (!m_dexWallets->configure(root,walletRpc,walletRpcSha256,daemonPort,networkFlag,helper,helperSha256)) return false;
+    if (!m_xmzNodeHost.isEmpty()) m_dexWallets->setDaemon(m_xmzNodeHost,m_xmzNodePort);
+    return m_dexWallets->start();
+}
+bool DexEngine::setXmzNode(const QString &address) {
+    if (qEnvironmentVariableIsSet("MONZERO_DEX_XMZ_DAEMON_PORT")) return false;
+    // host:port, as the GUI keeps its nodes (a name or IPv4 address; no scheme, no IPv6 literal)
+    static const QRegularExpression format("\\A([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):([0-9]{1,5})\\z");
+    const auto m=format.match(address.trimmed());
+    bool ok=false;const auto port=m.captured(3).toUShort(&ok);
+    if (!m.hasMatch() || !ok || port==0) return false;
+    // The embedded node listens on 127.0.0.1 only; "localhost" may resolve to ::1 first (Windows)
+    const auto host=m.captured(1).compare(QLatin1String("localhost"),Qt::CaseInsensitive)==0 ? QStringLiteral("127.0.0.1") : m.captured(1);
+    m_xmzNodeHost=host;m_xmzNodePort=port;
+    return m_dexWallets->status().value("state").toString()=="unconfigured" || m_dexWallets->setDaemon(host,port);
+}
+// Nothing in flight on the XMZ trading wallets: no open trade, no market job running its helper
+bool DexEngine::dexWalletsIdle() const {
+    if (evmJobsBusy()) return false;
+    for (auto *j:m_evmJobs) if (!jobDone(j)) return false;
+    for (auto *job:allMarkets()) if (job->status().value("busy").toBool()) return false;
+    return true;
+}
+void DexEngine::setDexWalletRpcMissing(const QString &path) {m_dexRpcMissing=path;emit dexWalletChanged();}
+void DexEngine::setXmrWalletRpcMissing(const QString &path) {m_xmrRpcMissing=path;emit xmrWalletChanged();}
+namespace {
+// What to tell the user when a wallet RPC that ships with the app is not there
+QString missingProgramMessage(const QString &path) {
+#ifdef Q_OS_WIN
+    return DexEngine::tr("%1 is missing from the app's folder. Windows Security (Defender) may have quarantined it: "
+        "restore it under Windows Security > Virus & threat protection > Protection history, or unpack the download again.").arg(path);
+#else
+    return DexEngine::tr("%1 is missing from the app's folder. An antivirus may have removed it; unpack the download again.").arg(path);
+#endif
+}
 }
 QString DexEngine::tradingKeysDirectory() const {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
@@ -1635,11 +1670,16 @@ bool DexEngine::approveTradingKeysHelper(const QString &commitment) {
 }
 QVariantMap DexEngine::dexWalletStatus() const {
     auto s=m_dexWallets->status();
+    if (!m_dexRpcMissing.isEmpty() && s.value("state").toString()=="unconfigured") {
+        s.insert("state","failed");s.insert("missing",true);s.insert("error",missingProgramMessage(m_dexRpcMissing));
+    }
+    s.insert("node",m_dexWallets->daemonAddress());
     // Trading keys made by another copy of the app (upgraded into a new folder, or moved): its
     // helper is used again only after the user approves this copy's own (see LightWalletHelperUpgrade)
     const auto keysHelper=reviewTradingKeysHelper();
     if (!keysHelper.isEmpty()) s.insert("keysHelperReview",keysHelper);
     s.insert("keysReady",dexKeysReady());s.insert("keysBusy",m_keysBusy || !m_keysSetupPassword.isEmpty());s.insert("tradeAccount",m_evmAccount);s.insert("keysMessage",m_keysMessage);
+    s.insert("keysPasswordWrong",!m_keysMessage.isEmpty() && m_keysPasswordWrong);
     // Where SOL is paid in: this wallet's trade account on Solana (known once the helper was asked)
     for (auto *job:m_evmMarkets) if (!job->solAccount().isEmpty()) s.insert("solTradeAccount",job->solAccount());
     // A key wallet already on this device: the user unlocks it; otherwise the app makes one
@@ -1664,6 +1704,11 @@ QVariantMap DexEngine::xmrWalletStatus() const {
     auto s=m_xmrWallets->status();
     // Not set up in this app (no Monero wallet RPC installed with it, or Monero not open on this network)
     if (m_xmrWallets->coin()!="xmr") s.insert("state","unconfigured");
+    // Shipped with the app but not there now (an antivirus quarantine): the XMR pairs say why they are missing
+    if (!m_xmrRpcMissing.isEmpty() && s.value("state").toString()=="unconfigured") {
+        s.insert("missing",true);
+        s.insert("error",tr("Monero (XMR) pairs are unavailable: %1").arg(missingProgramMessage(m_xmrRpcMissing)));
+    }
     return s;
 }
 bool DexEngine::refreshXmrWallet() {return m_xmrWallets->coin()=="xmr" && m_xmrWallets->refresh();}
@@ -1684,7 +1729,7 @@ QString DexEngine::tradeKeyStorePath() const {
 // source already knows it (the light vault); empty from the store, where the helper derives it.
 void DexEngine::applyUnlockedTradeKeys(QByteArray seed,QByteArray key,const QString &address) {
     m_keysBusy=false;
-    if (seed.isEmpty()||key.isEmpty()) {m_keysMessage=tr("The trading keys could not be unlocked; check the password.");emit dexWalletChanged();return;}
+    if (seed.isEmpty()||key.isEmpty()) {m_keysPasswordWrong=true;m_keysMessage=tr("The trading keys could not be unlocked; check the password.");emit dexWalletChanged();return;}
     m_evmIdle->setSwapKeys(seed,key);
     for (auto *j:m_evmJobs) j->setSwapKeys(seed,key);
     for (auto *job:allMarkets()) job->setSwapKeys(seed,key);
@@ -1716,9 +1761,17 @@ void DexEngine::deriveTradeAccount(int attempt) {
         if (st.value("configured").toBool() && !st.value("busy").toBool()) {job=candidate;break;}
     }
     if (!job) {
+        // The trading wallet itself could not start (e.g. its wallet could not be created): say why
+        // now instead of waiting two minutes for markets that cannot come
+        const auto wallet=dexWalletStatus();
+        if (m_evmMarkets.isEmpty() && wallet.value("state").toString()=="failed") {
+            m_keysBusy=false;m_keysPasswordWrong=false;
+            m_keysMessage=tr("Your trading keys are ready, but the trading wallet could not start: %1").arg(wallet.value("error").toString());
+            emit dexWalletChanged();return;
+        }
         if (attempt>=240) {   // ~2 min: covers a cold Windows start of the trading wallet
             m_keysBusy=false;
-            m_keysMessage=m_evmMarkets.isEmpty()
+            m_keysPasswordWrong=false;m_keysMessage=m_evmMarkets.isEmpty()
                 ? tr("Trading is still starting; wait for the markets to load, then tap Unlock again.")
                 : tr("The market is busy; tap Unlock again in a moment.");
             emit dexWalletChanged();return;
@@ -1736,7 +1789,7 @@ void DexEngine::deriveTradeAccount(int attempt) {
             // leaving trading stuck "busy" forever (every later Unlock would then do nothing).
             m_keysBusy=false;
             const auto err=job->status().value("error").toString();
-            m_keysMessage=err.isEmpty() ? tr("Could not read your trading account; tap Unlock again.")
+            m_keysPasswordWrong=false;m_keysMessage=err.isEmpty() ? tr("Could not read your trading account; tap Unlock again.")
                                         : tr("Could not read your trading account: %1").arg(err);
             emit dexWalletChanged();return;
         }
@@ -1754,11 +1807,11 @@ bool DexEngine::unlockDexKeys(const QString &password) {
     if (m_keysBusy || password.isEmpty()) return false;
     if (usingTradeKeyStore()) {
         const auto path=tradeKeyStorePath();
-        if (path.isEmpty()) {m_keysMessage=tr("The trading wallet is not ready yet.");emit dexWalletChanged();return false;}
+        if (path.isEmpty()) {m_keysPasswordWrong=false;m_keysMessage=tr("The trading wallet is not ready yet.");emit dexWalletChanged();return false;}
         DexTradeKeyStore store(path);
-        if (!store.exists()) {m_keysMessage=tr("Choose a trading password to create your trading keys.");emit dexWalletChanged();return false;}
+        if (!store.exists()) {m_keysPasswordWrong=false;m_keysMessage=tr("Choose a trading password to create your trading keys.");emit dexWalletChanged();return false;}
         auto keys=store.unlock(password.toUtf8());
-        if (!keys.ok) {m_keysMessage=tr("The trading keys could not be unlocked; check the password.");emit dexWalletChanged();return false;}
+        if (!keys.ok) {m_keysPasswordWrong=true;m_keysMessage=tr("The trading keys could not be unlocked; check the password.");emit dexWalletChanged();return false;}
         applyUnlockedTradeKeys(keys.swapSeedHex,keys.evmKeyHex,{});
         sodium_memzero(keys.swapSeedHex.data(),keys.swapSeedHex.size());sodium_memzero(keys.evmKeyHex.data(),keys.evmKeyHex.size());
         return true;
@@ -1770,24 +1823,24 @@ bool DexEngine::unlockDexKeys(const QString &password) {
         if (job && job->vaultReady()) {vault=job;break;}
     }
     if (!vault && swapLight() && swapLight()->vaultReady()) vault=swapLight();
-    if (!vault) {m_keysMessage=tr("Set up a Bitcoin or Litecoin wallet in the app first: its recovery words also hold your trading keys.");emit dexWalletChanged();return false;}
+    if (!vault) {m_keysPasswordWrong=false;m_keysMessage=tr("Set up a Bitcoin or Litecoin wallet in the app first: its recovery words also hold your trading keys.");emit dexWalletChanged();return false;}
     m_keysBusy=true;m_keysMessage.clear();emit dexWalletChanged();
     const bool started=vault->deriveEvmSwapKeys(password,0,[this](QByteArray seed,QByteArray key,QString address){
-        if (seed.isEmpty()) {m_keysBusy=false;m_keysMessage=tr("The wallet could not be unlocked; check the password.");emit dexWalletChanged();return;}
+        if (seed.isEmpty()) {m_keysBusy=false;m_keysPasswordWrong=true;m_keysMessage=tr("The wallet could not be unlocked; check the password.");emit dexWalletChanged();return;}
         applyUnlockedTradeKeys(seed,key,address);
     });
-    if (!started) {m_keysBusy=false;m_keysMessage=tr("The wallet is busy; try again in a moment.");emit dexWalletChanged();}
+    if (!started) {m_keysBusy=false;m_keysPasswordWrong=false;m_keysMessage=tr("The wallet is busy; try again in a moment.");emit dexWalletChanged();}
     return started;
 }
 bool DexEngine::setUpTradingKeys(const QString &password) {
     if (m_keysBusy || !m_keysSetupPassword.isEmpty() || password.isEmpty()) return false;
     if (usingTradeKeyStore()) {
         const auto path=tradeKeyStorePath();
-        if (path.isEmpty()) {m_keysMessage=tr("The trading wallet is not ready yet.");emit dexWalletChanged();return false;}
+        if (path.isEmpty()) {m_keysPasswordWrong=false;m_keysMessage=tr("The trading wallet is not ready yet.");emit dexWalletChanged();return false;}
         DexTradeKeyStore store(path);
         if (store.exists()) return unlockDexKeys(password);
         auto keys=store.create(password.toUtf8());
-        if (!keys.ok) {m_keysMessage=tr("The trading keys could not be created.");emit dexWalletChanged();return false;}
+        if (!keys.ok) {m_keysPasswordWrong=false;m_keysMessage=tr("The trading keys could not be created.");emit dexWalletChanged();return false;}
         applyUnlockedTradeKeys(keys.swapSeedHex,keys.evmKeyHex,{});
         sodium_memzero(keys.swapSeedHex.data(),keys.swapSeedHex.size());sodium_memzero(keys.evmKeyHex.data(),keys.evmKeyHex.size());
         return true;
@@ -1795,7 +1848,7 @@ bool DexEngine::setUpTradingKeys(const QString &password) {
     for (const auto &coin:{"btc","ltc"}) if (auto *job=m_lightWallets.value(coin)) if (job->vaultReady()) return unlockDexKeys(password);
     if (swapLight() && swapLight()->vaultReady()) return unlockDexKeys(password);
     if (!m_lightWallets.contains("btc") || !lightWalletSetupAvailable()) {
-        m_keysMessage=tr("This build cannot create trading keys: its wallet helper is missing.");emit dexWalletChanged();return false;
+        m_keysPasswordWrong=false;m_keysMessage=tr("This build cannot create trading keys: its wallet helper is missing.");emit dexWalletChanged();return false;
     }
     m_keysSetupPassword=password;m_keysSetupSteps=0;m_keysMessage.clear();emit dexWalletChanged();
     QTimer::singleShot(0,this,&DexEngine::stepTradingKeysSetup);
@@ -1803,7 +1856,7 @@ bool DexEngine::setUpTradingKeys(const QString &password) {
 }
 void DexEngine::endTradingKeysSetup(const QString &message) {
     m_keysSetupPassword.fill(QChar(0));m_keysSetupPassword.clear();
-    m_keysMessage=message;emit dexWalletChanged();
+    m_keysPasswordWrong=false;m_keysMessage=message;emit dexWalletChanged();
 }
 void DexEngine::stepTradingKeysSetup() {
     // Presses, in order, what the wallet panels offer: settings, create (or resume), review, open.
@@ -1841,7 +1894,8 @@ void DexEngine::stepTradingKeysSetup() {
         m_keysSetupSteps|=4;
         ok=job->reviewCreatedWallet();
     } else {
-        return endTradingKeysSetup((m_keysSetupSteps & 2) ? tr("The key wallet could not be opened; check the password.") : failed);
+        endTradingKeysSetup((m_keysSetupSteps & 2) ? tr("The key wallet could not be opened; check the password.") : failed);
+        m_keysPasswordWrong=(m_keysSetupSteps & 2)!=0;emit dexWalletChanged();return;
     }
     if (!ok) return endTradingKeysSetup(failed);
     QTimer::singleShot(1500,this,&DexEngine::stepTradingKeysSetup);   // also when a step ends without a change signal

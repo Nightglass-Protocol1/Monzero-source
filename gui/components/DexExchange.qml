@@ -169,6 +169,7 @@ ColumnLayout {
 
     readonly property string blockedReason: {
         if (wallet.state === undefined || wallet.state === "unconfigured") return qsTr("Trading is starting…")
+        if (wallet.state === "failed") return qsTr("The trading wallet could not start: %1").arg(wallet.error || "")
         if (!keysReady) return qsTr("Unlock trading first")
         if (wallet.state !== "ready") return qsTr("The trading wallet is starting…")
         if (market.configured !== true) return qsTr("This market is starting…")
@@ -368,6 +369,13 @@ ColumnLayout {
             MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor; onClicked: ex.setSimple(!ex.simple) }
         }
     }
+    // Monero's wallet RPC ships with the app but is not there (an antivirus quarantine): the XMR pairs cannot run
+    Text {
+        objectName: "xmrMissing"
+        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.errorColor
+        visible: ex.xmrWallet.missing === true
+        text: ex.xmrWallet.error || ""
+    }
     Flow {
         Layout.fillWidth: true
         visible: !ex.simple
@@ -559,7 +567,7 @@ ColumnLayout {
                 visible: !ex.wallet.keysHelperReview && !quickSetup.visible
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: M.Style.defaultFontColor
                 text: ex.wallet.keysBusy === true ? qsTr("Setting up your trading keys…")
-                    : ex.wallet.keysExist === true && ex.triedWalletPassword && !ex.typedPassword ? qsTr("Your trading keys were set up with their own password, not your wallet password. Enter it to start trading.")
+                    : ex.wallet.keysExist === true && ex.triedWalletPassword && !ex.typedPassword && ex.wallet.keysPasswordWrong === true ? qsTr("Your trading keys were set up with their own password, not your wallet password. Enter it to start trading.")
                     : ex.wallet.keysExist === true ? qsTr("Enter your trading password to start trading. Browsing the market needs no password.")
                     : qsTr("Choose a trading password to start trading. Your trading keys are made and kept encrypted on this device; keep the password safe, nobody can restore it.")
             }
@@ -581,8 +589,9 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.errorColor
-                // Not after the quiet try with the wallet password: only after the user typed one
-                visible: (ex.wallet.keysMessage || "") !== "" && (ex.typedPassword || !ex.triedWalletPassword)
+                // A wrong password: not after the quiet try with the wallet password, only after the
+                // user typed one. Any other failure (e.g. the trading wallet could not start): always.
+                visible: (ex.wallet.keysMessage || "") !== "" && (ex.typedPassword || !ex.triedWalletPassword || ex.wallet.keysPasswordWrong !== true)
                 text: ex.wallet.keysMessage || ""
             }
         }

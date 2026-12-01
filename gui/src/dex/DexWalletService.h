@@ -1,6 +1,7 @@
 #ifndef MONZERO_DEX_WALLET_SERVICE_H
 #define MONZERO_DEX_WALLET_SERVICE_H
 #include <QHash>
+#include <QList>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -31,6 +32,13 @@ public:
     bool setCoin(const QString &coin,const QString &daemonHost);
     QString coin() const {return m_coin;}
     QString daemonHost() const {return m_daemonHost;}
+    // The node the wallets read the chain from (the user's active XMZ node). Before start it is
+    // simply used; once running, the services move to it when nothing depends on them (no trade
+    // service, no wallet action, and `idle` agrees), stopping and starting on the same folders and
+    // ports. A non-loopback node is untrusted by the wallet RPC itself (core: is_local_address).
+    bool setDaemon(const QString &host,quint16 port);
+    void setIdleCheck(std::function<bool()> idle) {m_idle=std::move(idle);}
+    QString daemonAddress() const {return QStringLiteral("%1:%2").arg(m_daemonHost).arg(m_connectPort ? m_connectPort : m_daemonPort);}
     bool start();
     void stop();
     // The trade history under <root>/evm-trades as CSV ({ok, csv, rows}); false when the helper cannot run
@@ -66,6 +74,8 @@ private:
     static void writePid(const QString &path,qint64 pid);
     bool startService(const QString &name,const QString &id,QPointer<SwapWalletRpcProcess> &slot,quint16 &port,std::function<void()> listening);
     static quint16 freePort();
+    void restartWhenIdle();
+    void startWhenStopped(QList<QPointer<SwapWalletRpcProcess>> old,int tries);
     QString m_coin=QStringLiteral("xmz"),m_daemonHost=QStringLiteral("127.0.0.1");
     QString m_root,m_walletRpc,m_walletRpcSha256,m_networkFlag,m_helper,m_helperSha256,m_state="unconfigured",m_error;
     quint16 m_daemonPort=0,m_walletPort=0;
@@ -77,5 +87,9 @@ private:
     QJsonObject m_wallet;
     QTimer m_poll;
     int m_running=0;
+    quint16 m_connectPort=0;   // the node's port when it differs from the bound m_daemonPort
+    bool m_restartWanted=false,m_restarting=false;
+    QTimer m_restartRetry;
+    std::function<bool()> m_idle;
 };
 #endif

@@ -42,6 +42,7 @@
 #include "../NativeFeePreviewController.h"
 #include "../NativeFeePreviewJob.h"
 #include "../SwapWalletRpcProcess.h"
+#include "../DexWalletService.h"
 #include "../NativeWalletControlJob.h"
 #include "../SwapWalletSession.h"
 #include "../BackendExecutable.h"
@@ -809,6 +810,112 @@ private slots:
         QVERIFY(engine.sendFromXmrWallet("5"+QString(94,'B'),"0.5"));
         QTRY_VERIFY_WITH_TIMEOUT(QJsonDocument::fromJson([&]{QFile f(dir+"/helper-request");f.open(QIODevice::ReadOnly);return f.readAll();}()).object()
             .value("xmzWallet").toObject().value("atoms").toString()=="500000000000",10000);
+    }
+    // The wallet RPC's command line: on Windows the wallet folder and log go as paths relative to the
+    // service folder the process runs in, so a user folder like "C:\\Users\\Zoë" never reaches its
+    // ANSI argv; elsewhere absolute, as before
+    void walletRpcArgumentsKeepNonAsciiFoldersOffTheCommandLine() {
+        const QString dir=QString::fromUtf8("/home/Zo\xc3\xab T\xc3\xabst/dex/xmz-wallet");
+        const auto relative=SwapWalletRpcProcess::launchArguments(dir,"127.0.0.1:6175",40000,QString(),true);
+        QCOMPARE(relative.value(relative.indexOf("--wallet-dir")+1),QString("wallets"));
+        QCOMPARE(relative.value(relative.indexOf("--log-file")+1),QString("rpc.log"));
+        QCOMPARE(relative.value(relative.indexOf("--daemon-address")+1),QString("127.0.0.1:6175"));
+        for (const auto &a:relative) for (const QChar c:a) QVERIFY2(c.unicode()<128,qPrintable(a));
+        const auto absolute=SwapWalletRpcProcess::launchArguments(dir,"node.example:16175",40000,"--testnet",false);
+        QCOMPARE(absolute.first(),QString("--testnet"));
+        QCOMPARE(absolute.value(absolute.indexOf("--wallet-dir")+1),dir+"/wallets");
+        QCOMPARE(absolute.value(absolute.indexOf("--log-file")+1),dir+"/rpc.log");
+        QCOMPARE(absolute.value(absolute.indexOf("--rpc-bind-port")+1),QString("40000"));
+    }
+    // The XMZ trading wallets read the chain from the node the user chose in the GUI (it was always
+    // 127.0.0.1:6175): asked before they start, they start there; asked later, they move there once
+    // nothing depends on them, on the same folders and ports
+    void xmzTradingWalletsUseTheUsersNode() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path();
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(data)==data.size()
+            && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);};
+        const auto rpc=dir+"/monzero-wallet-rpc",helper=dir+"/helper";
+        QVERIFY(put(rpc,QStringLiteral("#!/bin/sh\necho \"$*\" >> %1/launches\nport=; prev=\nfor a in \"$@\"; do [ \"$prev\" = --rpc-bind-port ] && port=$a; prev=$a; done\n"
+            "echo 'monzero:secret' > \"monzero-wallet-rpc.$port.login\"\nexec sleep 60\n").arg(dir).toUtf8()));
+        QVERIFY(put(helper,QStringLiteral("#!/bin/sh\ncat > /dev/null\n"
+            "echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":true,\"address\":\"FAAAA\",\"balanceAtoms\":\"0\",\"unlockedAtoms\":\"0\",\"height\":1}'\n").toUtf8()));
+        const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
+        const auto launches=[&]{QFile f(dir+"/launches");f.open(QIODevice::ReadOnly);return QString::fromUtf8(f.readAll()).split('\n',Qt::SkipEmptyParts);};
+        DexEngine engine;
+        for (const auto &bad:{"","node.example","node.example:0","node.example:70000","[::1]:6175","http://node.example:6175","-bad:6175"})
+            QVERIFY2(!engine.setXmzNode(bad),bad);
+        QVERIFY(engine.setXmzNode("node.example:16175"));
+        QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        QTRY_COMPARE_WITH_TIMEOUT(launches().size(),3,15000);
+        for (const auto &l:launches()) QVERIFY2(l.contains("--daemon-address node.example:16175"),qPrintable(l));
+        QCOMPARE(engine.dexWalletStatus().value("node").toString(),QString("node.example:16175"));
+        // The user switches to their local node: the wallets move to it ("localhost" is 127.0.0.1)
+        QVERIFY(engine.setXmzNode("localhost:16175"));
+        QTRY_COMPARE_WITH_TIMEOUT(launches().size(),6,60000);
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        for (const auto &l:launches().mid(3)) QVERIFY2(l.contains("--daemon-address 127.0.0.1:16175"),qPrintable(l));
+        // Another port: the services keep their folders (bound to 16175) and connect to the new port
+        QVERIFY(engine.setXmzNode("203.0.113.5:26175"));
+        QTRY_COMPARE_WITH_TIMEOUT(launches().size(),9,60000);
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        for (const auto &l:launches().mid(6)) QVERIFY2(l.contains("--daemon-address 203.0.113.5:26175"),qPrintable(l));
+        QCOMPARE(engine.dexWalletStatus().value("node").toString(),QString("203.0.113.5:26175"));
+        // The same node again changes nothing
+        QVERIFY(engine.setXmzNode("203.0.113.5:26175"));
+        QTest::qWait(1500);QCOMPARE(launches().size(),9);
+        engine.dexWallets()->stopNow();
+    }
+    // Trading set-up says why the trading wallet failed (e.g. it could not create its wallet), not
+    // "your trading keys were set up with their own password"; only a wrong password is flagged as one
+    void tradingSetupSaysWhyTheTradingWalletFailed() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path();
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(data)==data.size()
+            && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);};
+        const auto rpc=dir+"/monzero-wallet-rpc",helper=dir+"/helper";
+        QVERIFY(put(rpc,QByteArray("#!/bin/sh\nport=; prev=\nfor a in \"$@\"; do [ \"$prev\" = --rpc-bind-port ] && port=$a; prev=$a; done\n"
+            "echo 'monzero:secret' > \"monzero-wallet-rpc.$port.login\"\nexec sleep 60\n")));
+        QVERIFY(put(helper,QByteArray("#!/bin/sh\ncat > /dev/null\n"
+            "echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":false,\"error\":\"failed to generate wallet keys file wallets/dex.keys.new\"}'\n")));
+        const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
+        DexEngine engine;
+        QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("failed"),15000);
+        QVERIFY(engine.dexWalletStatus().value("error").toString().contains("failed to generate wallet keys file"));
+        QVERIFY(engine.setUpTradingKeys("a strong trading password"));
+        QTRY_VERIFY_WITH_TIMEOUT(!engine.dexWalletStatus().value("keysBusy").toBool(),10000);
+        auto s=engine.dexWalletStatus();
+        QVERIFY(s.value("keysExist").toBool());
+        QVERIFY2(s.value("keysMessage").toString().contains("trading wallet could not start"),qPrintable(s.value("keysMessage").toString()));
+        QVERIFY(s.value("keysMessage").toString().contains("failed to generate wallet keys file"));
+        QCOMPARE(s.value("keysPasswordWrong").toBool(),false);
+        // A wrong password is one
+        QVERIFY(!engine.unlockDexKeys("not the password"));
+        s=engine.dexWalletStatus();
+        QVERIFY(s.value("keysMessage").toString().contains("check the password"));
+        QCOMPARE(s.value("keysPasswordWrong").toBool(),true);
+        engine.dexWallets()->stopNow();
+    }
+    // A wallet RPC that ships with the app but is gone (Windows Defender quarantined Monero's) is
+    // reported in the Exchange instead of trading never starting / the XMR pairs silently missing
+    void missingWalletRpcIsReported() {
+        DexEngine engine;
+        engine.setDexWalletRpcMissing("C:\\Monzero\\monzero-wallet-rpc.exe");
+        auto s=engine.dexWalletStatus();
+        QCOMPARE(s.value("state").toString(),QString("failed"));
+        QCOMPARE(s.value("missing").toBool(),true);
+        QVERIFY(s.value("error").toString().contains("C:\\Monzero\\monzero-wallet-rpc.exe is missing"));
+        engine.setXmrWalletRpcMissing("C:\\Monzero\\monero-wallet-rpc.exe");
+        s=engine.xmrWalletStatus();
+        QCOMPARE(s.value("state").toString(),QString("unconfigured"));
+        QCOMPARE(s.value("missing").toBool(),true);
+        QVERIFY(s.value("error").toString().startsWith("Monero (XMR) pairs are unavailable: C:\\Monzero\\monero-wallet-rpc.exe is missing"));
+        // Without such a report: as before
+        DexEngine plain;
+        QCOMPARE(plain.dexWalletStatus().value("state").toString(),QString("unconfigured"));
+        QVERIFY(!plain.xmrWalletStatus().contains("missing"));
     }
     void directMarketAmounts() {
         QCOMPARE(DirectMarketJob::pairOf(501000101,1),QString("ETH/SOL"));
