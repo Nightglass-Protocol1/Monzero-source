@@ -1,3 +1,52 @@
+# Monzero v1.3.14 release notes
+
+Release label: v1.3.14
+
+Monzero v1.3.14 adds a Wallets page for your other coins to the desktop wallet (Linux and
+Windows). It changes no consensus rule: the chain, blocks, coins, wallets, seeds and addresses
+are the same as in v1.0.0 to v1.3.13, and nobody has to upgrade to stay on the network. The XMZ
+wallet, the Exchange, its fees and the trade messages are unchanged, and so are the DEX relays,
+so v1.3.13 and v1.3.14 wallets trade with each other.
+
+## New: the Wallets page (other coins)
+
+- **"Wallets" in the menu** shows your Monero, Bitcoin, Litecoin, Bitcoin Cash, Dogecoin,
+  Ethereum, BNB Smart Chain, Base, Arbitrum, Polygon, Solana, Tron and Nano wallets: balance,
+  sync state, receive address (with a copy button) and recent transactions.
+- These coins are kept by **Monzero Wallet**, a desktop build of our Cake Wallet based app,
+  which comes in the new wallets/ folder of the download. Opening the page starts it in the
+  background; "Open app" shows its window. You create, unlock, receive and send in the app.
+  Closing the Monzero wallet also closes the app it started.
+- **Passwords and keys stay in the app.** The page only reads balances, history and addresses
+  over a local connection on this computer. It never asks for a wallet password or seed, and it
+  cannot send anything: "Send" opens the app's own Send screen, empty.
+- **On Windows** the app protects its wallets with an app PIN that you choose the first time.
+  On Linux you unlock each wallet with its own password in the app.
+- Your XMZ wallet is not part of it and works as before.
+
+## Linux: the Wallets page needs glibc 2.38
+
+The app needs glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39 or later. On an older
+system (Ubuntu 22.04, Debian 12) the page says that the system is too old for the other-coins
+wallet, and everything else (XMZ wallet, node, Exchange) works as in v1.3.13. The 64-bit ARM
+(Raspberry Pi) download has no wallets/ folder: there the page says other coins are not
+available.
+
+## Bigger downloads
+
+The app makes the downloads larger: the Linux download is about 156 MB (was 100 MB) and the
+Windows zip about 123 MB (was 74 MB). The ARM downloads keep their size. The Windows app is a
+plain folder inside the zip: nothing to install, and it brings the Microsoft C++ runtime files
+it needs.
+
+## Upgrading
+
+Close the old wallet and node, unpack v1.3.14 and start it: same wallet files, node data,
+trading keys and trading wallets. A running trade carries on in v1.3.14. The Monzero Wallet
+app keeps its wallets in its own folder (Linux: ~/.config/monzero-wallet-app; Windows:
+%APPDATA%\org.monzero\Monzero Wallet), so a later update finds them again. Back up each wallet's
+seed in the app, as you do for your XMZ wallet.
+
 # Monzero v1.3.13 release notes
 
 Release label: v1.3.13

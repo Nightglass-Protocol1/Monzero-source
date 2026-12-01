@@ -4,6 +4,14 @@ Back up wallet files, mnemonic seeds and the node data directory before
 replacing any binary. Never enter a Monero seed into Monzero or a Monzero seed
 into Monero.
 
+## v1.3.14: Wallets page for other coins
+
+No consensus change. Close the old wallet and node, unpack v1.3.14 and start it: same wallet files,
+node data, trading keys and trading wallets. The new wallets/ folder holds the Monzero Wallet app for
+other coins; it keeps its wallets in its own folder (Linux ~/.config/monzero-wallet-app, Windows
+%APPDATA%\org.monzero\Monzero Wallet), which later versions use again. On Linux it needs glibc 2.38
+or newer. To go back, start the v1.3.13 files again (the app's wallets stay in their folder).
+
 ## v1.3.13: desktop fixes (restore from a date, fee warning, Windows user names)
 
 No consensus change. Close the old wallet and node, unpack v1.3.13 and start it: same wallet files,
