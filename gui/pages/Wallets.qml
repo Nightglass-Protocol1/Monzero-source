@@ -121,8 +121,8 @@ Rectangle {
                 id: openAppButton
                 objectName: "walletsOpenApp"
                 text: qsTr("Open app") + translationManager.emptyString
-                visible: root.status !== "unavailable"
-                enabled: root.status !== "error" || (root.bridge && root.bridge.available)
+                // Hidden while the app cannot run here (no bundle, or e.g. a too old Linux)
+                visible: root.status !== "unavailable" && root.status !== "error"
                 onClicked: root.open("")
             }
         }
@@ -263,12 +263,17 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 1
                                 MonzeroComponents.TextPlain {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignLeft
+                                    elide: Text.ElideRight
                                     color: MonzeroComponents.Style.defaultFontColor
                                     font.pixelSize: 15
                                     font.bold: true
                                     text: w.name
                                 }
                                 MonzeroComponents.TextPlain {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignLeft
                                     color: MonzeroComponents.Style.defaultFontColor
                                     opacity: 0.62
                                     font.pixelSize: 12
@@ -276,6 +281,7 @@ Rectangle {
                                 }
                             }
                             MonzeroComponents.StandardButton {
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                                 visible: !w.isCurrent && root.status !== "stopped" && root.status !== "unavailable"
                                 small: true
                                 primary: false
