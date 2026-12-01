@@ -66,7 +66,7 @@ signals:
     void changed();
 private:
     bool runHelper(const QJsonObject &walletRequest,std::function<void(const QJsonObject&)> done);
-    void openWallet();
+    void openWallet(int attempt=0);
     bool makePasswordFile(const QString &path);
     QString passwordFile() const {return m_root+(m_coin=="xmr" ? "/xmr-wallet.password" : "/xmz-wallet.password");}
     bool resumeAfterUncleanExit(const QString &serviceDir,const QString &portPath);

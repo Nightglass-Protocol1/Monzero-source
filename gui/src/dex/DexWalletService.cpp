@@ -312,9 +312,19 @@ bool DexWalletService::runHelper(const QJsonObject &walletRequest,std::function<
     return true;
 }
 
-void DexWalletService::openWallet() {
+void DexWalletService::openWallet(int attempt) {
+    if (!m_main) return;
+    const QPointer<SwapWalletRpcProcess> service=m_main;
     runHelper({{"wallet",QJsonObject{{"url",QStringLiteral("http://127.0.0.1:%1").arg(m_walletPort)},{"loginFile",m_main->loginFile()}}},
-        {"action","open"},{"name",WalletName},{"passwordFile",passwordFile()}},[this](const QJsonObject &r){
+        {"action","open"},{"name",WalletName},{"passwordFile",passwordFile()}},[this,attempt,service](const QJsonObject &r){
+        if (service!=m_main) return;   // replaced meanwhile (moved to another node, or stopped)
+        // The service writes its login file a moment before it answers: a refused connection
+        // right after start is retried for a short while instead of failing the trading wallet
+        if (!r.value("ok").toBool() && attempt<20 && m_state!="stopped"
+                && r.value("error").toString().contains(QLatin1String("error sending request"))) {
+            QTimer::singleShot(500,this,[this,attempt,service]{if (service==m_main) openWallet(attempt+1);});
+            return;
+        }
         if (!r.value("ok").toBool()) {m_state="failed";m_error=r.value("error").toString().left(300);qWarning("DEX trading wallet: %s",qPrintable(m_error));emit changed();return;}
         m_wallet=r;m_state="ready";m_error.clear();m_poll.start();emit changed();
     });
