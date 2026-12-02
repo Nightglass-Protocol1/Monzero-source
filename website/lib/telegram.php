@@ -624,6 +624,26 @@ function tgHandle(array $update): ?string {
     $command = strtolower((string)preg_replace('/@.*\z/', '', $parts[0]));
     $db = tgDb();
     $settings = tgChat($chat);
+    // Advent calendar: today's door t.me/bot?start=adv-DAY, then (the first time) the payout address as a plain reply.
+    if (is_array($message['from'] ?? null) && is_int($message['from']['id'] ?? null)) {
+        $advDay = $command === '/start' && preg_match('/\\Aadv-([1-9]|1[0-9]|2[0-4])\\z/', trim($parts[1] ?? ''), $adv) ? (int)$adv[1] : 0;
+        $advReply = $advDay === 0 && $command !== '' && $command[0] !== '/';
+        if ($advDay > 0 || $advReply) {
+            require_once __DIR__ . '/advent.php';
+            $from = $message['from'];
+            $isMember = function (int $user) use ($config): bool {
+                $verifyChat = $config['verify_chat'] ?? null;
+                if (!is_string($verifyChat) || $verifyChat === '') return false;   // fail closed
+                $m = tgApi($config, 'getChatMember', ['chat_id' => $verifyChat, 'user_id' => $user]);
+                return in_array($m['result']['status'] ?? 'left', ['member', 'administrator', 'creator', 'restricted'], true);
+            };
+            if ($advDay > 0) return $config ? advStart($advDay, $from, $isMember, time()) : null;
+            // A plain reply is the advent address only while an advent door waits for it and no giveaway does
+            $gwWaiting = false;
+            if (is_file(__DIR__ . '/giveaway.php')) { require_once __DIR__ . '/giveaway.php'; $gwWaiting = gwHasSession($from['id'], time()); }
+            if (!$gwWaiting && advHasSession($from['id'], time())) return $config ? advClaim(trim($message['text']), $from, $isMember, time()) : null;
+        }
+    }
     // Giveaway: the link t.me/bot?start=gw-CODE, then the payout address as a plain reply (or /claim ADDRESS).
     $gwText = null;
     if ($command === '/start' && preg_match('/\\Agw-([A-Za-z0-9]{6,32})\\z/', trim($parts[1] ?? ''), $gw)) $gwText = '';
