@@ -63,6 +63,16 @@ function advSpent(array $c, int $day): int {
     return (int)$s->fetchColumn();
 }
 
+// The day's pot: its own budget plus everything earlier days left unclaimed (rolled over), so the
+// whole calendar never gives more than the sum of its budgets.
+function advPot(array $c, int $day): int {
+    $budget = 0;
+    foreach ($c['budgets'] as $d => $xmz) if ($d <= $day) $budget += $xmz;
+    $s = advDb()->prepare('SELECT COALESCE(SUM(amount_xmz), 0) FROM prizes WHERE year = ? AND day < ?');
+    $s->execute([$c['year'], $day]);
+    return max(0, $budget - (int)$s->fetchColumn());
+}
+
 function advWinners(array $c, int $day): int {
     $s = advDb()->prepare('SELECT COUNT(*) FROM prizes WHERE year = ? AND day = ?');
     $s->execute([$c['year'], $day]);
@@ -122,7 +132,7 @@ function advAward(array $c, int $day, array $from, string $address, int $now): a
         $dup = $db->prepare('SELECT 1 FROM prizes WHERE year = ? AND day = ? AND address = ?');
         $dup->execute([$c['year'], $day, $address]);
         if ($dup->fetchColumn()) { $db->exec('ROLLBACK'); return ['error' => 'That payout address already won a prize today with another Telegram account. One prize per address per day.']; }
-        $amount = advDraw($day, $c['budgets'][$day] - advSpent($c, $day));
+        $amount = advDraw($day, advPot($c, $day) - advSpent($c, $day));
         $db->prepare('INSERT INTO prizes (year, day, user_id, handle, address, amount_xmz, won_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
             ->execute([$c['year'], $day, $user, advHandle($from), $address, $amount, $now]);
         $db->prepare('DELETE FROM sessions WHERE user_id = ?')->execute([$user]);
@@ -191,7 +201,8 @@ function advPublicState(int $now): array {
     foreach ($c['budgets'] as $day => $budget) {
         if ($day > $today) { $out['days'][] = ['day' => $day, 'budget' => $budget]; continue; }
         $spent = advSpent($c, $day);
-        $out['days'][] = ['day' => $day, 'budget' => $budget, 'given' => $spent, 'winners' => advWinners($c, $day)];
+        // budget: the day's pot (with what earlier days left over); base: its own share
+        $out['days'][] = ['day' => $day, 'budget' => advPot($c, $day), 'base' => $budget, 'given' => $spent, 'winners' => advWinners($c, $day)];
     }
     $out['total'] = array_sum($c['budgets']);
     return $out;

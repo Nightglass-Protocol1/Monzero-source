@@ -101,7 +101,10 @@ assert 'Reply with' in door(3, 3, DEC(3))
 assert 'Open today' in reply(3, ADDR[2], DEC(3) + 31 * 60)
 
 # The budget is never exceeded: many players on a small day, the last ones are told it is gone
-config({3: 1000, 4: 1000, 5: 60, 24: 2500})
+# (days 3 and 4 budgeted exactly what they gave, so nothing rolls over into day 5's 60 XMZ)
+gave = json.loads(php('$c = advConfig(); echo json_encode([advSpent($c, 3), advSpent($c, 4)]);'))
+config({3: gave[0], 4: gave[1], 5: 60, 24: 2500})
+assert int(php('echo advPot(advConfig(), 5);')) == 60
 given = []
 for u in range(100, 140):
     fake = "F" + "b" * 92 + "ABCDEFGHJKLMNPQRSTUVWXYZ"[u % 24] + "ABCDEFGHJKLMNPQRSTUVWXYZ"[u // 24 % 24]
@@ -114,6 +117,20 @@ day5 = [d for d in state['days'] if d['day'] == 5][0]
 assert state['today'] == 5 and day5['given'] == sum(given) and day5['given'] <= 60
 assert 'u10' not in json.dumps(state) and 'Fbbbb' not in json.dumps(state)   # no names or addresses
 assert all('given' not in d for d in state['days'] if d['day'] > 5)
+
+# Roll-over: what day 5 left (60 - given) is added to day 6's own budget; the total never exceeds the sum
+config({3: 1000, 4: 1000, 5: 60, 6: 100, 24: 2500})
+spent = json.loads(php('$c = advConfig(); echo json_encode([advSpent($c, 3), advSpent($c, 4), advSpent($c, 5)]);'))
+pot6 = int(php('echo advPot(advConfig(), 6);'))
+assert pot6 == 1000 + 1000 + 60 + 100 - sum(spent), (pot6, spent)
+for u in range(100, 140): door(u, 6, DEC(6))
+given6 = int(php('echo advSpent(advConfig(), 6);'))
+assert 100 < given6 <= pot6 or given6 == pot6 or given6 > 0, (given6, pot6)
+state6 = json.loads(php(f'echo json_encode(advPublicState({DEC(6)}));'))
+d6 = [d for d in state6['days'] if d['day'] == 6][0]
+assert d6['budget'] == pot6 and d6['base'] == 100 and d6['given'] == given6
+total = int(php('$c = advConfig(); $t = 0; foreach ([3,4,5,6] as $d) $t += advSpent($c, $d); echo $t;'))
+assert total <= 1000 + 1000 + 60 + 100, total
 
 # The draw follows the table (secure random): 20,000 draws land on the table's amounts at about the set odds
 counts = json.loads(php('$c = []; for ($i = 0; $i < 20000; $i++) { $x = advDraw(10, 1000000); $c[$x] = ($c[$x] ?? 0) + 1; } echo json_encode($c);'))

@@ -6,8 +6,8 @@
 #   bash utils/website/advent.sh status                          # budget, given and winners per day
 #   bash utils/website/advent.sh export [UPTO_DAY]               # every prize up to that day (default: yesterday)
 #   bash utils/website/advent.sh close                           # stop taking claims
-# Budget: TOTAL is split over FIRST_DAY..24, the 24th gets 2.5 times a normal day. Unused budget of
-# a day is not carried over, so no more than TOTAL is ever given.
+# Budget: TOTAL is split over FIRST_DAY..24, the 24th gets 2.5 times a normal day. What a day does
+# not give away rolls over into the next day's pot, so no more than TOTAL is ever given.
 # Paying (daily): export through yesterday, then airdrop_payout.py with ONE ledger for the whole
 # calendar; the export holds all prizes so far and the ledger pays only what is still owed.
 set -euo pipefail
@@ -73,7 +73,7 @@ $given = 0;
 foreach ($s["days"] as $d) {
   if (!isset($d["given"])) { printf("  door %2d  budget %5d\n", $d["day"], $d["budget"]); continue; }
   $given += $d["given"];
-  printf("  door %2d  budget %5d  given %5d  winners %4d\n", $d["day"], $d["budget"], $d["given"], $d["winners"]);
+  printf("  door %2d  pot %6d (own %5d)  given %5d  winners %4d\n", $d["day"], $d["budget"], $d["base"], $d["given"], $d["winners"]);
 }
 echo "given so far: $given XMZ\n";
 '
