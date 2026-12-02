@@ -234,6 +234,7 @@ DexEngine::DexEngine(QObject *parent) : QObject(parent),
     connect(m_xmrWallets,&DexWalletService::changed,this,&DexEngine::xmrWalletChanged);
     connect(m_xmrWallets,&DexWalletService::changed,this,&DexEngine::setUpXmrMarkets);
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::dexWalletChanged);
+    connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::makeTradingWalletWhenWaiting);
     m_dexWallets->setIdleCheck([this]{return dexWalletsIdle();});
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::setUpEvmMarkets);
     connect(m_dexWallets,&DexWalletService::changed,this,&DexEngine::setUpUtxoMarket);
@@ -1613,6 +1614,8 @@ bool DexEngine::configureDexWallets(const QString &root,const QString &walletRpc
         const QString &networkFlag,const QString &helper,const QString &helperSha256) {
     if (!m_dexWallets->configure(root,walletRpc,walletRpcSha256,daemonPort,networkFlag,helper,helperSha256)) return false;
     if (!m_xmzNodeHost.isEmpty()) m_dexWallets->setDaemon(m_xmzNodeHost,m_xmzNodePort);
+    // Trading keys from the user's wallet: the trading wallet comes from them too (never random)
+    m_dexWallets->setWaitForTradingKey(keysFromWallet());
     return m_dexWallets->start();
 }
 bool DexEngine::setXmzNode(const QString &address) {
@@ -1890,11 +1893,19 @@ bool DexEngine::unlockDexKeysFromWallet(QObject *wallet) {
         if (!marker.commit()) {DexWalletDerivedKeys::wipe(keys);return say(tr("The DEX folder could not be written."));}
     }
     m_xmzTradingSpendKeyHex=keys.xmzTradingSpendKeyHex;m_walletKeysApplied=true;
+    // Restorable from the same height as the home wallet (nothing of the trading wallet is older)
+    m_tradingRestoreHeight=wallet->property("walletCreationHeight").toULongLong();
     m_keysMessage.clear();m_keysPasswordWrong=false;
     applyUnlockedTradeKeys(keys.swapSeedHex,keys.evmKeyHex,{});
     DexWalletDerivedKeys::wipe(keys);
+    makeTradingWalletWhenWaiting();
     emit dexWalletChanged();
     return true;
+}
+// The trading wallet service waits for its key (no wallet file yet) and the key is known: make it
+void DexEngine::makeTradingWalletWhenWaiting() {
+    if (m_xmzTradingSpendKeyHex.isEmpty() || m_dexWallets->status().value("state").toString()!="waiting") return;
+    m_dexWallets->createTradingWallet(m_xmzTradingSpendKeyHex,m_tradingRestoreHeight);
 }
 bool DexEngine::setUpTradingKeys(const QString &password) {
     if (m_keysBusy || !m_keysSetupPassword.isEmpty() || password.isEmpty()) return false;

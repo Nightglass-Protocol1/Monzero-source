@@ -656,6 +656,8 @@ signals:
 private:
     QByteArray m_xmzTradingSpendKeyHex;   // the XMZ trading wallet's key, derived from the home wallet
     bool m_walletKeysApplied=false;
+    quint64 m_tradingRestoreHeight=0;
+    void makeTradingWalletWhenWaiting();
     bool litecoinOperationAllowed();
     bool litecoinLightFundingAllowed(bool peerRequired=false);
     bool litecoinLightFundingSelected() const;

@@ -379,6 +379,7 @@ ApplicationWindow {
     function connectWallet(wallet) {
         currentWallet = wallet
         resetWalletSyncWatch();
+        Qt.callLater(dexUnlockFromWallet)
 
         walletName = usefulName(wallet.path)
 
@@ -2564,7 +2565,16 @@ ApplicationWindow {
     Connections {
         target: typeof dexEngine !== "undefined" ? dexEngine : null
         ignoreUnknownSignals: true
-        function onDexWalletChanged() { appWindow.noticeTradingWalletXmz() }
+        function onDexWalletChanged() { appWindow.noticeTradingWalletXmz(); appWindow.dexUnlockFromWallet() }
+    }
+    // Trading keys come from the open XMZ wallet (the trading home wallet): no trading password.
+    // The engine reads the spend key from the wallet object itself; devices still on
+    // trading-password keys (keysFromWallet false) keep asking for that password.
+    function dexUnlockFromWallet() {
+        if (!currentWallet || typeof dexEngine === "undefined" || !dexEngine || typeof dexEngine.unlockDexKeysFromWallet !== "function") return
+        var w = dexEngine.dexWalletStatus || {}
+        if (w.keysReady === true || w.keysFromWallet !== true || w.keysBusy === true) return
+        dexEngine.unlockDexKeysFromWallet(currentWallet)
     }
     function noticeTradingWalletXmz() {
         if (dexTradingXmzNoticeShown || !currentWallet || typeof dexEngine === "undefined" || !dexEngine)

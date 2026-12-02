@@ -82,6 +82,8 @@
 #include "DexHelpers.h"
 #include "dex/DexTestDriver.h"
 #include "dex/DexWebBridge.h"
+#include "dex/DexTradingWalletMaker.h"
+#include "dex/DexWalletService.h"
 #include <QProcess>
 #include <QWindow>
 #include "dex/LitecoinPeerStartup.h"
@@ -896,6 +898,8 @@ int main(int argc, char *argv[])
             // which XMZ node the user chose (dexEngine.setXmzNode) first, so the trading wallets
             // start on that node instead of starting on 127.0.0.1 and moving
             const auto rpcSha256=QString::fromLatin1(rpcHash.result().toHex());
+            // A trading wallet made from the user's own wallet keys is written by the GUI's wallet library
+            dexEngine.dexWallets()->setWalletMaker(makeDexTradingWallet);
             QTimer::singleShot(0,&dexEngine,[&dexEngine,root,rpc,rpcSha256,daemon,mainnet]{
                 if (!dexEngine.configureDexWallets(root,rpc,rpcSha256,daemon,mainnet ? QString() : QStringLiteral("--testnet"),
                         QCoreApplication::applicationDirPath()+QString::fromLatin1(BundledDexHelpers::evmRelativePath),QString::fromLatin1(BundledDexHelpers::evmSha256)))

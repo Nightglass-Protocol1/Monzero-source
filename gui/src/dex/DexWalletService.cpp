@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QFileInfo>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QProcess>
@@ -315,8 +316,35 @@ bool DexWalletService::runHelper(const QJsonObject &walletRequest,std::function<
     return true;
 }
 
+bool DexWalletService::tradingWalletExists() const {
+    return !m_root.isEmpty() && QFile::exists(tradingWalletPath()+".keys");
+}
+
+bool DexWalletService::createTradingWallet(const QByteArray &spendKeyHex,quint64 restoreHeight) {
+    if (m_coin!="xmz" || m_state!="waiting" || !m_main) return false;
+    if (!tradingWalletExists()) {
+        if (!m_maker || spendKeyHex.size()!=64) return false;
+        QFile pw(passwordFile());
+        if (!pw.open(QIODevice::ReadOnly)) return false;
+        QByteArray password=pw.readAll().trimmed();
+        if (!QDir().mkpath(QFileInfo(tradingWalletPath()).absolutePath())) {sodium_memzero(password.data(),password.size());return false;}
+        const bool made=m_maker(tradingWalletPath(),password,spendKeyHex,restoreHeight,m_networkFlag);
+        sodium_memzero(password.data(),password.size());
+        if (!made || !tradingWalletExists()) {m_state="failed";m_error=tr("The trading wallet could not be made from your wallet's keys.");emit changed();return false;}
+    }
+    m_state="starting";emit changed();
+    openWallet();
+    return true;
+}
+
 void DexWalletService::openWallet(int attempt) {
     if (!m_main) return;
+    // Trading keys from the user's wallet and no trading wallet yet: wait for its key instead of
+    // letting the helper create a random one
+    if (m_coin=="xmz" && m_waitForKey && !tradingWalletExists()) {
+        m_state="waiting";m_error.clear();emit changed();
+        return;
+    }
     const QPointer<SwapWalletRpcProcess> service=m_main;
     runHelper({{"wallet",QJsonObject{{"url",QStringLiteral("http://127.0.0.1:%1").arg(m_walletPort)},{"loginFile",m_main->loginFile()}}},
         {"action","open"},{"name",WalletName},{"passwordFile",passwordFile()}},[this,attempt,service](const QJsonObject &r){

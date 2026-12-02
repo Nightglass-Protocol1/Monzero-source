@@ -859,6 +859,7 @@ private slots:
             QVERIFY2(!engine.setXmzNode(bad),bad);
         QVERIFY(engine.setXmzNode("node.example:16175"));
         QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        engine.dexWallets()->setWaitForTradingKey(false);   // the trading-password flow (wallet made by the helper)
         QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
         QTRY_COMPARE_WITH_TIMEOUT(launches().size(),3,15000);
         for (const auto &l:launches()) QVERIFY2(l.contains("--daemon-address node.example:16175"),qPrintable(l));
@@ -964,6 +965,63 @@ private slots:
             engine.dexWallets()->stopNow();
         }
     }
+    // Trading keys from the user's wallet: the XMZ trading wallet is made from the derived key (so a
+    // restore brings it back), never at random. The service waits without one; once the home wallet
+    // unlocks, the maker gets the derived key, the wallet password and the home wallet's height.
+    void tradingWalletIsMadeFromTheHomeWallet() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path();
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(data)==data.size()
+            && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);};
+        const auto rpc=dir+"/monzero-wallet-rpc",helper=dir+"/helper";
+        QVERIFY(put(rpc,QByteArray("#!/bin/sh\nport=; prev=\nfor a in \"$@\"; do [ \"$prev\" = --rpc-bind-port ] && port=$a; prev=$a; done\n"
+            "echo 'monzero:secret' > \"monzero-wallet-rpc.$port.login\"\nexec sleep 60\n")));
+        // The helper logs each action; "open" would create a random wallet in the real one
+        QVERIFY(put(helper,QStringLiteral("#!/bin/sh\nreq=$(cat)\ncase \"$req\" in *'\"action\":\"open\"'*) echo open >> %1/opens;; esac\n"
+            "echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":true,\"address\":\"FTRADING\",\"balanceAtoms\":\"0\",\"unlockedAtoms\":\"0\",\"height\":1}'\n").arg(dir).toUtf8()));
+        const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
+        const auto opens=[&]{QFile f(dir+"/opens");return f.open(QIODevice::ReadOnly) ? f.readAll().count('\n') : 0;};
+        QString madePath;QByteArray madePassword,madeKey;quint64 madeHeight=0;QString madeNet="unset";
+        DexEngine engine;
+        engine.dexWallets()->setWalletMaker([&](const QString &path,const QByteArray &password,const QByteArray &key,quint64 height,const QString &net){
+            madePath=path;madePassword=password;madeKey=key;madeHeight=height;madeNet=net;
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile k(path+".keys");return k.open(QIODevice::WriteOnly) && k.write("keys")==4;
+        });
+        QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("waiting"),15000);
+        QTest::qWait(500);
+        QCOMPARE(opens(),0);   // no random wallet
+        QVERIFY(madePath.isEmpty());
+        FakeXmzWallet w;w.primary=QStringLiteral("F")+QString(94,QLatin1Char('a'));w.spendKey="0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
+        w.setProperty("walletCreationHeight",QVariant::fromValue<quint64>(41234));
+        QVERIFY(engine.unlockDexKeysFromWallet(&w));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        QCOMPARE(madePath,dir+"/dex/xmz-wallet/wallets/dex");
+        QCOMPARE(madeKey,QByteArray("c949bcfbac33bd2ed080a328333de9ee48c26351fc890a3dac1a3a302f3ad900"));
+        QCOMPARE(madeHeight,quint64(41234));
+        QCOMPARE(madeNet,QString("--testnet"));
+        QFile pw(dir+"/dex/xmz-wallet.password");QVERIFY(pw.open(QIODevice::ReadOnly));
+        QCOMPARE(madePassword,pw.readAll().trimmed());
+        QCOMPARE(opens(),1);
+        engine.dexWallets()->stopNow();
+        // Next start: the wallet file exists, so it opens at once (no waiting, no second make)
+        madePath.clear();
+        DexEngine again;
+        again.dexWallets()->setWalletMaker([&](const QString &path,const QByteArray &,const QByteArray &,quint64,const QString &){madePath=path;return false;});
+        QVERIFY(again.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QTRY_COMPARE_WITH_TIMEOUT(again.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        QVERIFY(madePath.isEmpty());
+        again.dexWallets()->stopNow();
+        // A device on trading-password keys keeps the old behaviour (its wallet is opened/created by the helper)
+        QTemporaryDir legacy;QVERIFY(legacy.isValid());
+        QVERIFY(QDir().mkpath(legacy.path()+"/dex"));
+        QVERIFY(put(legacy.path()+"/dex/trade-keys.json",QByteArray("{}")));
+        DexEngine old;
+        QVERIFY(old.configureDexWallets(legacy.path()+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        if (old.usingTradeKeyStore()) QTRY_COMPARE_WITH_TIMEOUT(old.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        old.dexWallets()->stopNow();
+    }
     // Moving trading XMZ back goes only to the home address the user confirmed (never "whichever
     // wallet is open"), and the outcome is the wallet's answer: the transaction ID, or the error
     void xmzReturnGoesHomeAndReportsTheRealOutcome() {
@@ -984,6 +1042,7 @@ private slots:
         DexEngine engine;
         QVERIFY(!engine.setXmzHomeAddress(home));   // no trading wallet folder yet
         QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        engine.dexWallets()->setWaitForTradingKey(false);   // the trading-password flow (wallet made by the helper)
         QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
         QCOMPARE(engine.dexWalletStatus().value("homeAddress").toString(),QString());
         // Without a home wallet nothing is sent
@@ -1036,6 +1095,7 @@ private slots:
         const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
         DexEngine engine;
         QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        engine.dexWallets()->setWaitForTradingKey(false);   // the trading-password flow (wallet made by the helper)
         QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("failed"),15000);
         QVERIFY(engine.dexWalletStatus().value("error").toString().contains("failed to generate wallet keys file"));
         QVERIFY(engine.setUpTradingKeys("a strong trading password"));

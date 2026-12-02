@@ -53,6 +53,16 @@ public:
     // is status()["lastSend"]: state sending | sent (txHashes) | failed (error) | unknown (no answer)
     bool send(const QString &address,const QString &atoms);
     QVariantMap lastSend() const {return m_lastSend;}
+    // Trading keys from the user's XMZ wallet: the trading wallet is made from a key derived from it
+    // (restorable from the user's 25 words), never at random. While no trading wallet file exists the
+    // service waits (state "waiting") for createTradingWallet. The maker writes the wallet file (the
+    // GUI's wallet library; tests use a stub).
+    using WalletMaker=std::function<bool(const QString &walletPath,const QByteArray &password,const QByteArray &spendKeyHex,quint64 restoreHeight,const QString &networkFlag)>;
+    void setWalletMaker(WalletMaker maker) {m_maker=std::move(maker);}
+    void setWaitForTradingKey(bool wait) {m_waitForKey=wait;}
+    QString tradingWalletPath() const {return m_root+"/xmz-wallet/wallets/"+QStringLiteral("dex");}
+    bool tradingWalletExists() const;
+    bool createTradingWallet(const QByteArray &spendKeyHex,quint64 restoreHeight);
     // A swap-wallet service bound to this trade; `done` gets its endpoint once it answers
     void tradeService(const QString &tradeDir,const QString &tradeId,std::function<void(const QJsonObject&)> done);
     // The trade is over: stop its swap-wallet service (it restarts from its folder if asked again)
@@ -90,6 +100,8 @@ private:
     QHash<QString,quint16> m_tradePorts;
     QJsonObject m_wallet;
     QVariantMap m_lastSend;
+    WalletMaker m_maker;
+    bool m_waitForKey=false;
     QTimer m_poll;
     int m_running=0;
     quint16 m_connectPort=0;   // the node's port when it differs from the bound m_daemonPort
