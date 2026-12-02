@@ -220,6 +220,11 @@ if(WITH_DEX_PROTOTYPE)
         target_sources(dex_tests PRIVATE dex/NativeFeePreviewReceiver.cpp dex/LitecoinLightJob.cpp dex/LitecoinLightJob.h)
         target_sources(dex_tests PRIVATE dex/DexTradeKeyStore.cpp dex/DexTradeKeyStore.h)
         target_sources(dex_tests PRIVATE dex/DexWalletDerivedKeys.cpp dex/DexWalletDerivedKeys.h)
+        # Testnet check of the real trading-wallet maker (wallet library); built only on request
+        add_executable(dex_trading_wallet_check EXCLUDE_FROM_ALL dex/tests/trading_wallet_check.cpp dex/DexWalletDerivedKeys.cpp dex/DexTradingWalletMaker.cpp)
+        target_link_libraries(dex_trading_wallet_check wallet_api epee common ${QT5_LIBRARIES} ${EXTRA_LIBRARIES} PkgConfig::DEX_SODIUM)
+        target_include_directories(dex_trading_wallet_check PRIVATE ${CMAKE_SOURCE_DIR}/monero/include ${CMAKE_SOURCE_DIR}/monero/src
+            ${CMAKE_SOURCE_DIR}/monero/external/easylogging++ ${CMAKE_SOURCE_DIR}/monero/contrib/epee/include ${DEX_BOOST_INCLUDE_DIRS})
         # DexEngine drives the XMZ<->BNB/ETH trade job too
         target_sources(dex_tests PRIVATE dex/EvmTradeJob.cpp dex/EvmTradeJob.h dex/EvmMarketJob.cpp dex/EvmMarketJob.h dex/DirectMarketJob.cpp dex/DirectMarketJob.h dex/DexWebBridge.cpp dex/DexWebBridge.h
             dex/BtcMarketJob.cpp dex/BtcMarketJob.h dex/BtcTradeSetup.cpp dex/BtcTradeSetup.h
