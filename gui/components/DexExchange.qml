@@ -490,8 +490,7 @@ ColumnLayout {
     property bool typedPassword: false
     property bool ownPassword: false            // the user chose to type a trading password instead
     // Trading keys come from the open XMZ wallet (main.qml unlocks them): no password form at all
-    readonly property bool walletKeys: (ex.wallet).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.currentWallet
-        && (appWindow.currentWallet.viewOnly === true || (typeof appWindow.currentWallet.isHwBacked === "function" && appWindow.currentWallet.isHwBacked())))
+    readonly property bool walletKeys: (ex.wallet).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.dexKeylessWallet === true)
     readonly property bool unlockShown: !keysReady && wallet.state !== undefined && wallet.state !== "unconfigured"
     function tryWalletPassword() {
         if (walletKeys || triedWalletPassword || walletPassword === "" || wallet.keysExist !== true || wallet.keysBusy === true || wallet.keysHelperReview) return

@@ -23,8 +23,7 @@ ColumnLayout {
     readonly property bool connected: (link.account || "") !== ""
     property string tradeError: ""
     property string moveNote: ""
-    readonly property bool walletKeys: (card.w).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.currentWallet
-        && (appWindow.currentWallet.viewOnly === true || (typeof appWindow.currentWallet.isHwBacked === "function" && appWindow.currentWallet.isHwBacked())))
+    readonly property bool walletKeys: (card.w).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.dexKeylessWallet === true)
     spacing: 14
 
     function mainAddress() {

@@ -379,6 +379,8 @@ ApplicationWindow {
     function connectWallet(wallet) {
         currentWallet = wallet
         resetWalletSyncWatch();
+        // A wallet without its own spend key (view-only, hardware) cannot give trading keys
+        dexKeylessWallet = wallet.viewOnly === true || (typeof wallet.isHwBacked === "function" && wallet.isHwBacked())
         Qt.callLater(dexUnlockFromWallet)
 
         walletName = usefulName(wallet.path)
@@ -2562,6 +2564,7 @@ ApplicationWindow {
     // XMZ, say so and offer the Exchange page, where Funds > "Move to my wallet" returns it. Nothing
     // is moved from here: XMZ backing an open offer or a trade must stay where it is.
     property bool dexTradingXmzNoticeShown: false
+    property bool dexKeylessWallet: false
     Connections {
         target: typeof dexEngine !== "undefined" ? dexEngine : null
         ignoreUnknownSignals: true

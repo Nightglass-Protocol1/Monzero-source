@@ -36,8 +36,7 @@ Item {
     function legPlaces(leg) { return leg && leg.decimals !== undefined ? Number(leg.decimals) : places(leg ? leg.chainId : 0) }
     readonly property bool directWanted: connected && directPending !== null
     readonly property var wallet: dex ? (dex.dexWalletStatus || ({})) : ({})
-    readonly property bool walletKeys: (prompt.wallet).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.currentWallet
-        && (appWindow.currentWallet.viewOnly === true || (typeof appWindow.currentWallet.isHwBacked === "function" && appWindow.currentWallet.isHwBacked())))
+    readonly property bool walletKeys: (prompt.wallet).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.dexKeylessWallet === true)
     readonly property bool keysWanted: web ? web.keysWanted === true && wallet.keysReady !== true && !walletKeys : false
     function mainAddress() {
         return typeof appWindow !== "undefined" && appWindow.currentWallet ? appWindow.currentWallet.address(0, 0) : ""
