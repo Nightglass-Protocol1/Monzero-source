@@ -373,6 +373,13 @@ public:
     // One step for a new user: makes the app's own key wallet (a Bitcoin light wallet kept in the
     // app's data folder) if there is none, opens it and unlocks the trade keys with this password
     Q_INVOKABLE bool setUpTradingKeys(const QString &password);
+    // Trading keys from the open XMZ wallet (the GUI's Wallet object; its spend key is read in native
+    // code). True once unlocked; false (with keysMessage when useful) for another wallet than the
+    // trading home wallet, a view-only or hardware wallet, or a device on trading-password keys.
+    Q_INVOKABLE bool unlockDexKeysFromWallet(QObject *wallet);
+    bool keysFromWallet() const;
+    bool legacyTradingKeysExist() const;
+    QString walletKeysMarkerPath() const;
     // Trade keys kept in a self-contained encrypted store (builds with no bundled light wallet)
     bool usingTradeKeyStore() const;
     QString tradeKeyStorePath() const;
@@ -647,6 +654,8 @@ signals:
     void errorOccurred(const QString& error);
 
 private:
+    QByteArray m_xmzTradingSpendKeyHex;   // the XMZ trading wallet's key, derived from the home wallet
+    bool m_walletKeysApplied=false;
     bool litecoinOperationAllowed();
     bool litecoinLightFundingAllowed(bool peerRequired=false);
     bool litecoinLightFundingSelected() const;

@@ -70,6 +70,17 @@
 #include "../DexWebBridge.h"
 #include <QTcpSocket>
 // A stand-in engine for the web bridge: the properties the bridge reads, the calls it may make
+// The GUI's Wallet as the DEX reads it (address, view-only, hardware, secret spend key)
+class FakeXmzWallet : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool viewOnly MEMBER viewOnly)
+    Q_PROPERTY(QString secretSpendKey MEMBER spendKey)
+public:
+    bool viewOnly=false,hardware=false;
+    QString spendKey,primary;
+    Q_INVOKABLE QString address(quint32 account,quint32 index) const {return account==0 && index==0 ? primary : QString();}
+    Q_INVOKABLE bool isHwBacked() const {return hardware;}
+};
 class FakeBridgeEngine : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap dexWalletStatus READ wallet NOTIFY dexWalletChanged)
@@ -888,6 +899,70 @@ private slots:
             QVERIFY2(!DexWalletDerivedKeys::derive(bad).ok,qPrintable(bad));
         DexWalletDerivedKeys::wipe(k);
         QVERIFY(!k.ok);QVERIFY(k.swapSeedHex.isEmpty() && k.evmKeyHex.isEmpty() && k.xmzTradingSpendKeyHex.isEmpty());
+    }
+    // The open XMZ wallet unlocks trading by itself (no trading password): the first wallet becomes
+    // home; another wallet, a view-only or hardware wallet does not unlock; a device with
+    // trading-password keys keeps them
+    void tradingKeysUnlockFromTheHomeWallet() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path();
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(data)==data.size()
+            && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);};
+        const auto rpc=dir+"/monzero-wallet-rpc",helper=dir+"/helper";
+        QVERIFY(put(rpc,QByteArray("#!/bin/sh\nport=; prev=\nfor a in \"$@\"; do [ \"$prev\" = --rpc-bind-port ] && port=$a; prev=$a; done\n"
+            "echo 'monzero:secret' > \"monzero-wallet-rpc.$port.login\"\nexec sleep 60\n")));
+        QVERIFY(put(helper,QByteArray("#!/bin/sh\ncat > /dev/null\n"
+            "echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":true,\"address\":\"FTRADING\",\"balanceAtoms\":\"0\",\"unlockedAtoms\":\"0\",\"height\":1}'\n")));
+        const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
+        const QString home=QStringLiteral("F")+QString(94,QLatin1Char('a')),other=QStringLiteral("F")+QString(94,QLatin1Char('b'));
+        FakeXmzWallet w;w.primary=home;w.spendKey="0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
+        {
+            DexEngine engine;
+            QVERIFY(!engine.unlockDexKeysFromWallet(&w));   // trading wallets not configured yet
+            QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+            QVERIFY(engine.dexWalletStatus().value("keysFromWallet").toBool());
+            // Another wallet is not home once home is set; view-only and hardware never unlock
+            FakeXmzWallet view;view.primary=w.primary;view.spendKey=w.spendKey;view.viewOnly=true;
+            QVERIFY(!engine.unlockDexKeysFromWallet(&view));
+            QVERIFY(engine.dexWalletStatus().value("keysMessage").toString().contains("view-only"));
+            FakeXmzWallet hw;hw.primary=w.primary;hw.spendKey=w.spendKey;hw.hardware=true;
+            QVERIFY(!engine.unlockDexKeysFromWallet(&hw));
+            QVERIFY(engine.xmzHomeAddress().isEmpty());
+            QVERIFY(engine.unlockDexKeysFromWallet(&w));
+            QCOMPARE(engine.xmzHomeAddress(),home);
+            QVERIFY(QFile::exists(dir+"/dex/trade-keys.from-wallet"));
+            QFile marker(dir+"/dex/trade-keys.from-wallet");QVERIFY(marker.open(QIODevice::ReadOnly));
+            const auto text=marker.readAll();
+            QVERIFY(!text.contains("0f1e2d3c") && !text.contains("0028c037") && !text.contains("a3acaef7"));   // no secret on disk
+            QVERIFY(!QFile::exists(dir+"/dex/trade-keys.json"));
+            QVERIFY(engine.unlockDexKeysFromWallet(&w));   // already unlocked
+            engine.dexWallets()->stopNow();
+        }
+        {
+            // Next start: another wallet open does not unlock (and says which wallet is home)
+            DexEngine engine;
+            QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+            FakeXmzWallet second;second.primary=other;second.spendKey="01"+QString(62,QLatin1Char('0'));
+            QVERIFY(!engine.unlockDexKeysFromWallet(&second));
+            QVERIFY2(engine.dexWalletStatus().value("keysMessage").toString().contains("home wallet Faaaaaaa"),qPrintable(engine.dexWalletStatus().value("keysMessage").toString()));
+            QCOMPARE(engine.xmzHomeAddress(),home);
+            QVERIFY(engine.unlockDexKeysFromWallet(&w));
+            engine.dexWallets()->stopNow();
+        }
+        {
+            // A device on trading-password keys (Windows store) keeps them: no unlock from the wallet
+            QTemporaryDir other;QVERIFY(other.isValid());
+            QVERIFY(QDir().mkpath(other.path()+"/dex"));
+            QVERIFY(put(other.path()+"/dex/trade-keys.json",QByteArray("{}")));
+            DexEngine engine;
+            QVERIFY(engine.configureDexWallets(other.path()+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+            if (engine.usingTradeKeyStore()) {
+                QVERIFY(!engine.dexWalletStatus().value("keysFromWallet").toBool());
+                QVERIFY(!engine.unlockDexKeysFromWallet(&w));
+                QVERIFY(engine.xmzHomeAddress().isEmpty());
+            }
+            engine.dexWallets()->stopNow();
+        }
     }
     // Moving trading XMZ back goes only to the home address the user confirmed (never "whichever
     // wallet is open"), and the outcome is the wallet's answer: the transaction ID, or the error

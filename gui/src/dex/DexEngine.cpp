@@ -1,5 +1,6 @@
 #include "DexExchangeFeed.h"
 #include "DexTradeKeyStore.h"
+#include "DexWalletDerivedKeys.h"
 #include "DexChains.h"
 #include "DexEngine.h"
 #include <sodium.h>
@@ -69,6 +70,8 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QPointer>
 #include <QSaveFile>
+#include <QJsonObject>
+#include <QMetaObject>
 #include <QUrl>
 
 namespace {
@@ -1675,6 +1678,7 @@ QVariantMap DexEngine::dexWalletStatus() const {
     }
     s.insert("node",m_dexWallets->daemonAddress());
     s.insert("homeAddress",xmzHomeAddress());
+    s.insert("keysFromWallet",keysFromWallet());
     // Trading keys made by another copy of the app (upgraded into a new folder, or moved): its
     // helper is used again only after the user approves this copy's own (see LightWalletHelperUpgrade)
     const auto keysHelper=reviewTradingKeysHelper();
@@ -1832,6 +1836,65 @@ bool DexEngine::unlockDexKeys(const QString &password) {
     });
     if (!started) {m_keysBusy=false;m_keysPasswordWrong=false;m_keysMessage=tr("The wallet is busy; try again in a moment.");emit dexWalletChanged();}
     return started;
+}
+// Trading keys from the open XMZ wallet itself (no trading password): `wallet` is the GUI's Wallet
+// object; its secret spend key is read here, in native code, and never passes through QML.
+// Used for new set-ups and for set-ups that already use it (<dex>/trade-keys.from-wallet). A device
+// whose trading keys came from a trading password keeps those until they are moved over.
+// Only the trading home wallet unlocks; the first wallet used becomes home.
+bool DexEngine::legacyTradingKeysExist() const {
+    if (usingTradeKeyStore()) return DexTradeKeyStore(tradeKeyStorePath()).exists();
+    bool exists=swapLight() && swapLight()->status().value("configured").toBool();
+    for (const auto &coin:{"btc","ltc"}) if (auto *job=m_lightWallets.value(coin)) exists=exists || job->status().value("configured").toBool();
+    return exists;
+}
+QString DexEngine::walletKeysMarkerPath() const {
+    const auto root=m_dexWallets->root();
+    return root.isEmpty() ? QString() : QDir(root).filePath("trade-keys.from-wallet");
+}
+bool DexEngine::keysFromWallet() const {
+    const auto marker=walletKeysMarkerPath();
+    if (marker.isEmpty()) return false;
+    return QFile::exists(marker) || !legacyTradingKeysExist();
+}
+bool DexEngine::unlockDexKeysFromWallet(QObject *wallet) {
+    // Once applied this session the keys stay (the trade account may still be being derived)
+    if (dexKeysReady() || m_walletKeysApplied) return true;
+    if (!wallet || m_keysBusy || !keysFromWallet()) return false;
+    auto say=[this](const QString &message){
+        if (m_keysMessage!=message || m_keysPasswordWrong) {m_keysPasswordWrong=false;m_keysMessage=message;emit dexWalletChanged();}
+        return false;
+    };
+    QString primary;
+    if (!QMetaObject::invokeMethod(wallet,"address",Qt::DirectConnection,Q_RETURN_ARG(QString,primary),Q_ARG(quint32,0),Q_ARG(quint32,0)) || !validXmzHomeAddress(primary))
+        return false;
+    if (wallet->property("viewOnly").toBool())
+        return say(tr("A view-only wallet cannot trade: open the wallet with its spend key."));
+    bool hardware=false;
+    if (QMetaObject::invokeMethod(wallet,"isHwBacked",Qt::DirectConnection,Q_RETURN_ARG(bool,hardware)) && hardware)
+        return say(tr("A hardware wallet cannot sign trades by itself: trade from a software XMZ wallet."));
+    const auto home=xmzHomeAddress();
+    if (!home.isEmpty() && home!=primary)
+        return say(tr("Trading uses your trading home wallet %1…%2. Open it to trade.").arg(home.left(8),home.right(6)));
+    QString spend=wallet->property("secretSpendKey").toString();
+    auto keys=DexWalletDerivedKeys::derive(spend);
+    spend.fill(QChar(0));spend.clear();
+    if (!keys.ok) return say(tr("This wallet's keys could not be read for trading."));
+    if (home.isEmpty() && !setXmzHomeAddress(primary)) {DexWalletDerivedKeys::wipe(keys);return say(tr("The trading home wallet could not be saved."));}
+    QSaveFile marker(walletKeysMarkerPath());
+    if (!QFile::exists(walletKeysMarkerPath())) {
+        if (!marker.open(QIODevice::WriteOnly)) {DexWalletDerivedKeys::wipe(keys);return say(tr("The DEX folder could not be written."));}
+        marker.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+        // No secret here: only that this device's trading keys come from the home wallet
+        marker.write(QJsonDocument(QJsonObject{{"version",1},{"home",primary}}).toJson(QJsonDocument::Compact)+'\n');
+        if (!marker.commit()) {DexWalletDerivedKeys::wipe(keys);return say(tr("The DEX folder could not be written."));}
+    }
+    m_xmzTradingSpendKeyHex=keys.xmzTradingSpendKeyHex;m_walletKeysApplied=true;
+    m_keysMessage.clear();m_keysPasswordWrong=false;
+    applyUnlockedTradeKeys(keys.swapSeedHex,keys.evmKeyHex,{});
+    DexWalletDerivedKeys::wipe(keys);
+    emit dexWalletChanged();
+    return true;
 }
 bool DexEngine::setUpTradingKeys(const QString &password) {
     if (m_keysBusy || !m_keysSetupPassword.isEmpty() || password.isEmpty()) return false;
