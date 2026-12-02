@@ -49,8 +49,10 @@ public:
     QJsonObject mainEndpoint() const;
     QVariantMap status() const;
     bool refresh();
-    // Sends XMZ from the trading wallet (everything when atoms is empty)
+    // Sends XMZ from the trading wallet (everything when atoms is empty). True = started; the outcome
+    // is status()["lastSend"]: state sending | sent (txHashes) | failed (error) | unknown (no answer)
     bool send(const QString &address,const QString &atoms);
+    QVariantMap lastSend() const {return m_lastSend;}
     // A swap-wallet service bound to this trade; `done` gets its endpoint once it answers
     void tradeService(const QString &tradeDir,const QString &tradeId,std::function<void(const QJsonObject&)> done);
     // The trade is over: stop its swap-wallet service (it restarts from its folder if asked again)
@@ -68,6 +70,8 @@ private:
     bool runHelper(const QJsonObject &walletRequest,std::function<void(const QJsonObject&)> done);
     void openWallet(int attempt=0);
     bool makePasswordFile(const QString &path);
+    void logSend(const QVariantMap &send) const;
+    QVariantMap loadLastSend() const;
     QString passwordFile() const {return m_root+(m_coin=="xmr" ? "/xmr-wallet.password" : "/xmz-wallet.password");}
     bool resumeAfterUncleanExit(const QString &serviceDir,const QString &portPath);
     bool stopLeftover(const QString &serviceDir,const QString &pidPath);
@@ -85,6 +89,7 @@ private:
     QHash<QString,QPointer<SwapWalletRpcProcess>> m_trades;
     QHash<QString,quint16> m_tradePorts;
     QJsonObject m_wallet;
+    QVariantMap m_lastSend;
     QTimer m_poll;
     int m_running=0;
     quint16 m_connectPort=0;   // the node's port when it differs from the bound m_daemonPort

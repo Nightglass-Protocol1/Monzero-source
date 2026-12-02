@@ -2815,6 +2815,18 @@ Later addresses may be missing from this backup. Payment and active swap recover
                     onClicked: if (root.dex.sendFromDexWallet(withdrawAddress.text, withdrawAmount.text)) { withdrawAmount.text = "" }
                 }
             }
+            // The last send's real outcome (the wallet's answer), not just that it started
+            M.TextPlain {
+                objectName: "dexTradingLastSend"
+                readonly property var last: tradingSetup.w.lastSend || ({})
+                Layout.fillWidth: true; wrapMode: Text.WrapAnywhere
+                visible: (last.state || "") !== ""
+                color: last.state === "failed" || last.state === "unknown" ? "#ff8a8a" : M.Style.dimmedFontColor
+                text: last.state === "sending" ? qsTr("Sending to %1…").arg(last.to || "")
+                    : last.state === "sent" ? qsTr("Last send to %1, transaction ID %2").arg(last.to || "").arg((last.txHashes || []).join(", "))
+                    : last.state === "failed" ? qsTr("Last send failed: %1. The XMZ is still in the trading wallet.").arg(last.error || "")
+                    : (last.error || "")
+            }
             M.TextPlain {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; color: M.Style.defaultFontColor
                 text: tradingSetup.w.keysReady === true

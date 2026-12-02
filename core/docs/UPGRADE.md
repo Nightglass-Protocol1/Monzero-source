@@ -4,6 +4,13 @@ Back up wallet files, mnemonic seeds and the node data directory before
 replacing any binary. Never enter a Monero seed into Monzero or a Monzero seed
 into Monero.
 
+## v1.3.15: trading XMZ goes back to your own wallet
+No consensus change. Close the old wallet and node, unpack v1.3.15 and start it: same wallet files,
+node data, trading keys and trading wallets. The first time you move trading XMZ back, the wallet
+asks you to confirm the XMZ wallet it goes to (your "trading home wallet"); it is saved in the DEX
+folder (xmz-home-address) and later versions use it again. Until then, XMZ you buy stays in the
+trading wallet. To go back, start the v1.3.14 files again (the home wallet file is simply ignored).
+
 ## v1.3.14: Wallets page for other coins
 
 No consensus change. Close the old wallet and node, unpack v1.3.14 and start it: same wallet files,

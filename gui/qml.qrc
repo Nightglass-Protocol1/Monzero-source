@@ -8,6 +8,7 @@
         <file>components/LightWalletPanel.qml</file>
         <file>components/DexWebPrompt.qml</file>
         <file>components/DexConnect.qml</file>
+        <file>components/DexXmzReturn.qml</file>
         <file>components/LightDexFundingPanel.qml</file>
         <file>components/BchLightDexFundingPanel.qml</file>
         <file>components/LightWalletBackupRestorePanel.qml</file>

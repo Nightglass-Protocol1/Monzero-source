@@ -390,6 +390,12 @@ public:
     bool dexKeysReady() const {return !m_evmAccount.isEmpty();}
     // Send XMZ from the trading wallet to `address` (amount in XMZ as text; empty sends everything)
     Q_INVOKABLE bool sendFromDexWallet(const QString &address,const QString &amount);
+    // The XMZ wallet trading XMZ returns to (empty until the user chose one); see DexEngine.cpp
+    Q_INVOKABLE QString xmzHomeAddress() const;
+    Q_INVOKABLE bool setXmzHomeAddress(const QString &address);
+    // Sends trading XMZ (all when amount is empty) to the home address only; false without one
+    Q_INVOKABLE bool returnXmzHome(const QString &amount);
+    static bool validXmzHomeAddress(const QString &address);
     QVariantMap btcMarketStatus() const;
     Q_INVOKABLE bool refreshBtcOffers();
     Q_INVOKABLE bool postBtcOffer(const QString &side,const QString &btcAmount,const QString &xmzAmount,int lifetimeHours);

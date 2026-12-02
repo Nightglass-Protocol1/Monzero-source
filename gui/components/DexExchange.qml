@@ -617,12 +617,13 @@ ColumnLayout {
     }
     onAllTradesChanged: noteBought()
     function moveHome() {
-        if (!autoHome || homeAtoms <= 0 || runningTrades > 0 || openOrders > 0 || wallet.state !== "ready" || wallet.busy === true || mainAddress() === "") return
+        // Only to the trading home wallet the user confirmed once, never to whichever wallet is open
+        if (!autoHome || homeAtoms <= 0 || runningTrades > 0 || openOrders > 0 || wallet.state !== "ready" || wallet.busy === true || (wallet.homeAddress || "") === "") return
         if (swapView.stage === "moving") return
         // What is spendable now, less a little for the transfer's own fee
         var unlockedAtoms = Math.floor(Number(wallet.unlocked) * 1e11) - 1e9
         if (unlockedAtoms < homeAtoms) return
-        if (dex.sendFromDexWallet(mainAddress(), X.atomsText(homeAtoms))) homeAtoms = 0
+        if (dex.returnXmzHome(X.atomsText(homeAtoms))) homeAtoms = 0
     }
     Timer { interval: 60000; repeat: true; running: ex.homeAtoms > 0; onTriggered: ex.moveHome() }
     // A trade can be given up until this side locks anything (the engine checks again)
@@ -1128,10 +1129,17 @@ ColumnLayout {
                             }
                         }
                         M.StandardButton {
-                            small: true; primary: false; text: qsTr("Move to my wallet")
-                            enabled: ex.wallet.busy !== true && ex.mainAddress() !== ""
-                            onClicked: ex.localError = ex.dex.sendFromDexWallet(ex.mainAddress(), xmzMove.text) ? "" : qsTr("The XMZ could not be moved now.")
+                            small: true; primary: false; text: qsTr("Move back…")
+                            enabled: ex.wallet.busy !== true && (ex.mainAddress() !== "" || (ex.wallet.homeAddress || "") !== "")
+                            onClicked: exchangeReturn.start(xmzMove.text.trim(), ex.mainAddress())
                         }
+                    }
+                    Text {
+                        objectName: "fundsXmzHome"
+                        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; font.pixelSize: 12; color: M.Style.dimmedFontColor
+                        visible: ex.wallet.state === "ready"
+                        text: (ex.wallet.homeAddress || "") !== "" ? qsTr("Goes back to your trading home wallet %1").arg(ex.wallet.homeAddress)
+                            : qsTr("No trading home wallet yet: XMZ you buy stays here until you press Move back once and confirm where it goes.")
                     }
                 }
                 // XMR: the app's Monero trading wallet (on a Monero node), moved in and out like the XMZ one
@@ -1237,4 +1245,7 @@ ColumnLayout {
             }
         }
     }
+
+    // Moving trading XMZ back: shows the destination first, then the transaction ID or the error
+    M.DexXmzReturn { id: exchangeReturn; dex: ex.dex }
 }

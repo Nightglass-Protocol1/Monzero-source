@@ -1674,6 +1674,7 @@ QVariantMap DexEngine::dexWalletStatus() const {
         s.insert("state","failed");s.insert("missing",true);s.insert("error",missingProgramMessage(m_dexRpcMissing));
     }
     s.insert("node",m_dexWallets->daemonAddress());
+    s.insert("homeAddress",xmzHomeAddress());
     // Trading keys made by another copy of the app (upgraded into a new folder, or moved): its
     // helper is used again only after the user approves this copy's own (see LightWalletHelperUpgrade)
     const auto keysHelper=reviewTradingKeysHelper();
@@ -1904,6 +1905,39 @@ bool DexEngine::sendFromDexWallet(const QString &address,const QString &amount) 
     const auto atoms=amount.trimmed().isEmpty() ? QString() : atomic(amount,11);
     if (!amount.trimmed().isEmpty() && atoms.isEmpty()) return false;
     return m_dexWallets->send(address.trimmed(),atoms);
+}
+// The XMZ wallet trading XMZ goes back to: chosen once by the user (the confirmation shows it) and
+// kept next to the trading wallet. "Move back" and the automatic return after a purchase send only
+// here, never to whichever wallet happens to be open at the time.
+QString DexEngine::xmzHomeAddress() const {
+    const auto root=m_dexWallets->root();
+    if (root.isEmpty()) return {};
+    QFile f(root+"/xmz-home-address");
+    if (!f.open(QIODevice::ReadOnly) || f.size()>256) return {};
+    const auto a=QString::fromLatin1(f.readAll()).trimmed();
+    return validXmzHomeAddress(a) ? a : QString();
+}
+bool DexEngine::validXmzHomeAddress(const QString &address) {
+    // A standard or subaddress (95 base58 characters); not an integrated address (payment ID)
+    static const QRegularExpression format("\\A[1-9A-HJ-NP-Za-km-z]{95}\\z");
+    return format.match(address).hasMatch();
+}
+bool DexEngine::setXmzHomeAddress(const QString &address) {
+    const auto a=address.trimmed(),root=m_dexWallets->root();
+    if (root.isEmpty() || !validXmzHomeAddress(a)) return false;
+    // Never the trading wallet itself
+    if (a==m_dexWallets->status().value("address").toString()) return false;
+    QSaveFile f(root+"/xmz-home-address");
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    f.write(a.toLatin1()+'\n');
+    if (!f.commit()) return false;
+    emit dexWalletChanged();return true;
+}
+bool DexEngine::returnXmzHome(const QString &amount) {
+    const auto home=xmzHomeAddress();
+    if (home.isEmpty()) return false;
+    return sendFromDexWallet(home,amount);
 }
 bool DexEngine::configureBtcMarket(const QString &config) {
     if (!m_btcMarket->configure(config)) return false;

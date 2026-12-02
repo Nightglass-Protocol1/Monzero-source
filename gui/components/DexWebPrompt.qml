@@ -52,7 +52,7 @@ Item {
             middlePanel.transferView.sendTo(prompt.wallet.address, "", qsTr("XMZ for trading on the DEX"), xmz)
             if (typeof leftPanel !== "undefined") leftPanel.selectItem(middlePanel.state)
         }
-        onXmzReturnRequested: returnDialog.open()
+        onXmzReturnRequested: returnDialog.start("", prompt.mainAddress())
     }
 
     function units(text, places) {
@@ -246,37 +246,7 @@ Item {
         }
     }
 
-    Popup {
-        id: returnDialog
-        objectName: "dexWebReturnDialog"
-        modal: true; focus: true; closePolicy: Popup.NoAutoClose
-        x: Math.round((prompt.width - width) / 2); y: Math.round((prompt.height - height) / 2)
-        width: Math.min(560, prompt.width - 40); padding: 24
-        background: Rectangle { color: "#202b36"; radius: 10; border.color: "#526b80" }
-        property string note: ""
-        onOpened: note = ""
-        contentItem: ColumnLayout {
-            spacing: 14
-            M.TextPlain { text: qsTr("Move your trading XMZ back?"); font.bold: true; font.pixelSize: 20; color: "#f0f5fa" }
-            M.TextPlain {
-                objectName: "dexWebReturnText"
-                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: "#f0f5fa"
-                text: returnDialog.note !== "" ? returnDialog.note
-                    : qsTr("%1 XMZ is ready in your trading wallet. All of it goes back to this wallet's main balance, minus the network fee.").arg(prompt.wallet.unlocked || "0")
-            }
-            RowLayout {
-                Layout.alignment: Qt.AlignRight; spacing: 12
-                M.StandardButton { objectName: "dexWebReturnClose"; text: returnDialog.note !== "" ? qsTr("Close") : qsTr("Cancel"); primary: false; onClicked: returnDialog.close() }
-                M.StandardButton {
-                    objectName: "dexWebReturnGo"; text: qsTr("Move it back")
-                    visible: returnDialog.note === ""
-                    enabled: prompt.wallet.busy !== true && Number(prompt.wallet.unlocked) > 0 && prompt.mainAddress() !== ""
-                    onClicked: returnDialog.note = prompt.dex.sendFromDexWallet(prompt.mainAddress(), "")
-                        ? qsTr("Sent. It shows in your main balance after a few minutes.") : qsTr("That could not start now. Try again in a moment.")
-                }
-            }
-        }
-    }
+    M.DexXmzReturn { id: returnDialog; dex: prompt.dex }
 
     // While a trade runs: one line at the bottom of the wallet, whatever page is open, so it is
     // clear that something is in progress and that the wallet has to stay open

@@ -6,6 +6,8 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QDateTime>
+#include <QJsonArray>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -110,6 +112,7 @@ bool DexWalletService::configure(const QString &root,const QString &walletRpc,co
         || (!networkFlag.isEmpty() && networkFlag!="--testnet" && networkFlag!="--stagenet")) return false;
     m_root=QDir::cleanPath(root);m_walletRpc=walletRpc;m_walletRpcSha256=walletRpcSha256;m_daemonPort=daemonPort;
     m_networkFlag=networkFlag;m_helper=helper;m_helperSha256=helperSha256;
+    m_lastSend=loadLastSend();
     m_state="configured";emit changed();return true;
 }
 
@@ -344,10 +347,52 @@ bool DexWalletService::send(const QString &address,const QString &atoms) {
     if (!ready() || !addressPattern.match(address).hasMatch() || (!atoms.isEmpty() && !digits.match(atoms).hasMatch())) return false;
     QJsonObject request{{"wallet",mainEndpoint()},{"action","send"},{"name",WalletName},{"passwordFile",passwordFile()},{"to",address}};
     if (!atoms.isEmpty()) request.insert("atoms",atoms);
-    return runHelper(request,[this](const QJsonObject &r){
-        if (r.value("ok").toBool()) {m_wallet=r;m_error.clear();} else m_error=r.value("error").toString().left(300);
+    // The outcome is known only when the wallet answers: until then the send is "sending", and the
+    // screens show what really happened (the transaction ID, or why it failed), not "sent" on start
+    const auto id=QString::number(QDateTime::currentMSecsSinceEpoch());
+    m_lastSend={{"id",id},{"state","sending"},{"to",address},{"atoms",atoms.isEmpty() ? QStringLiteral("all") : atoms},
+                {"at",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}};
+    const bool started=runHelper(request,[this,id](const QJsonObject &r){
+        auto result=m_lastSend;
+        if (r.value("ok").toBool()) {
+            m_wallet=r;m_error.clear();
+            QStringList hashes;
+            for (const auto &h:r.value("sent").toObject().value("txHashes").toArray()) if (!h.toString().isEmpty()) hashes<<h.toString();
+            result.insert("state","sent");result.insert("txHashes",hashes);
+        } else if (r.isEmpty()) {
+            // No answer (the helper was stopped or timed out): the transfer may or may not be out
+            result.insert("state","unknown");
+            result.insert("error",tr("The wallet did not answer in time. Check the trading balance before trying again."));
+        } else {
+            m_error=r.value("error").toString().left(300);
+            result.insert("state","failed");result.insert("error",m_error);
+        }
+        if (result.value("id")==id) {m_lastSend=result;logSend(result);}
         emit changed();
     });
+    if (!started) m_lastSend.clear();
+    emit changed();
+    return started;
+}
+
+// One JSON line per finished send, next to the trading wallet, so a transaction ID can be found
+// again after a restart (support asks for it) without opening the wallet
+void DexWalletService::logSend(const QVariantMap &send) const {
+    QFile f(m_root+"/sends.jsonl");
+    if (!f.open(QIODevice::WriteOnly|QIODevice::Append)) return;
+    f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    f.write(QJsonDocument(QJsonObject::fromVariantMap(send)).toJson(QJsonDocument::Compact)+'\n');
+}
+
+QVariantMap DexWalletService::loadLastSend() const {
+    QFile f(m_root+"/sends.jsonl");
+    if (m_root.isEmpty() || !f.open(QIODevice::ReadOnly) || f.size()>4*1024*1024) return {};
+    const auto lines=f.readAll().split('\n');
+    for (int i=lines.size()-1;i>=0;--i) {
+        const auto o=QJsonDocument::fromJson(lines[i]).object();
+        if (!o.isEmpty()) return o.toVariantMap();
+    }
+    return {};
 }
 
 void DexWalletService::tradeService(const QString &tradeDir,const QString &tradeId,std::function<void(const QJsonObject&)> done) {
@@ -398,5 +443,5 @@ QVariantMap DexWalletService::status() const {
     };
     return {{"coin",m_coin},{"daemon",m_coin=="xmr" ? QStringLiteral("%1:%2").arg(m_daemonHost).arg(m_daemonPort) : QString()},{"state",m_state},{"error",m_error},{"busy",m_running>0},{"address",m_wallet.value("address").toString()},
         {"balance",atoms(m_wallet.value("balanceAtoms").toString())},{"unlocked",atoms(m_wallet.value("unlockedAtoms").toString())},
-        {"height",m_wallet.value("height").toDouble()},{"trades",m_trades.size()}};
+        {"height",m_wallet.value("height").toDouble()},{"trades",m_trades.size()},{"lastSend",m_lastSend}};
 }

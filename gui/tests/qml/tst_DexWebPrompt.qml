@@ -36,6 +36,10 @@ TestCase {
         property string returnedTo: "none"
         function setUpTradingKeys(p) { password = p; return true }
         function sendFromDexWallet(address, amount) { returnedTo = address; return true }
+        function with_(key, value) { var w = {}; for (var k in dexWalletStatus) w[k] = dexWalletStatus[k]; w[key] = value; dexWalletStatus = w }
+        function setXmzHomeAddress(address) { with_("homeAddress", address); return true }
+        property bool returnStarts: true
+        function returnXmzHome(amount) { if (!returnStarts) return false; returnedTo = dexWalletStatus.homeAddress || "none"; with_("lastSend", { id: "s" + Date.now(), state: "sending", to: returnedTo }); return true }
         property string approved: ""
         function approveEvmTrade(commitment) { approved = commitment; return true }
         property int abandoned: 0
@@ -132,15 +136,58 @@ TestCase {
         compare(middlePanel.filled[0], "FXtrading")
         compare(middlePanel.filled[1], "125.5")
     }
-    function test_9_moving_xmz_back_goes_only_to_this_wallet_and_only_when_confirmed() {
-        var dialog = popup("dexWebReturnDialog")
+    function returnDialog() { return popup("dexXmzReturnDialog") }
+    function test_9_moving_xmz_back_the_first_time_confirms_the_open_wallet_as_home() {
+        var dialog = returnDialog()
         web.xmzReturnRequested()
         tryVerify(function () { return dialog.opened })
         compare(dex.returnedTo, "none")
-        verify(inside(dialog.contentItem, "dexWebReturnText").text.indexOf("40 XMZ") === 0)
-        mouseClick(inside(dialog.contentItem, "dexWebReturnGo"))
+        verify(inside(dialog.contentItem, "dexXmzReturnText").text.indexOf("40 XMZ") >= 0)
+        verify(inside(dialog.contentItem, "dexXmzReturnText").text.indexOf("wallet open now") >= 0)
+        compare(inside(dialog.contentItem, "dexXmzReturnAddress").text, "FXmain")
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnGo"))
+        compare(dex.dexWalletStatus.homeAddress, "FXmain")
         compare(dex.returnedTo, "FXmain")
-        mouseClick(inside(dialog.contentItem, "dexWebReturnClose"))
+        // Not "sent" until the wallet answers
+        verify(inside(dialog.contentItem, "dexXmzReturnResult").text.indexOf("Sending to") === 0)
+        compare(findChild(dialog.contentItem, "dexXmzReturnTxid"), null)
+        dex.with_("lastSend", { id: dex.dexWalletStatus.lastSend.id, state: "sent", to: "FXmain", txHashes: ["ab12cd"] })
+        tryVerify(function () { return inside(dialog.contentItem, "dexXmzReturnResult").text.indexOf("Sent to FXmain") === 0 })
+        compare(inside(dialog.contentItem, "dexXmzReturnTxid").text, "ab12cd")
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnClose"))
+        tryVerify(function () { return !dialog.opened })
+    }
+    function test_9b_with_another_wallet_open_it_still_goes_home_and_says_so() {
+        var dialog = returnDialog()
+        dex.with_("homeAddress", "FXhome"); dex.returnedTo = "none"
+        web.xmzReturnRequested()
+        tryVerify(function () { return dialog.opened })
+        compare(inside(dialog.contentItem, "dexXmzReturnAddress").text, "FXhome")
+        verify(inside(dialog.contentItem, "dexXmzReturnOtherWallet").visible)
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnGo"))
+        compare(dex.returnedTo, "FXhome")
+        // A failure is reported as one: the XMZ stays in the trading wallet
+        dex.with_("lastSend", { id: dex.dexWalletStatus.lastSend.id, state: "failed", to: "FXhome", error: "not enough unlocked money" })
+        tryVerify(function () { return inside(dialog.contentItem, "dexXmzReturnResult").text.indexOf("Not sent: not enough unlocked money") === 0 })
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnClose"))
+        tryVerify(function () { return !dialog.opened })
+    }
+    function test_9c_changing_home_needs_its_own_confirmation_and_a_refusal_sends_nothing() {
+        var dialog = returnDialog()
+        dex.with_("homeAddress", "FXhome"); dex.returnedTo = "none"
+        web.xmzReturnRequested()
+        tryVerify(function () { return dialog.opened })
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnChange"))
+        compare(inside(dialog.contentItem, "dexXmzReturnAddress").text, "FXmain")
+        compare(dex.dexWalletStatus.homeAddress, "FXhome")
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnChangeGo"))
+        compare(dex.dexWalletStatus.homeAddress, "FXmain")
+        compare(dex.returnedTo, "none")
+        dex.returnStarts = false
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnGo"))
+        verify(inside(dialog.contentItem, "dexXmzReturnResult").text.indexOf("Nothing was sent") >= 0)
+        dex.returnStarts = true
+        mouseClick(inside(dialog.contentItem, "dexXmzReturnClose"))
         tryVerify(function () { return !dialog.opened })
     }
     function test_a_running_trade_shows_a_status_line_in_the_wallet() {

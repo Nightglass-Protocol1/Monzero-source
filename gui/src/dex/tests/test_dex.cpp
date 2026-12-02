@@ -867,6 +867,63 @@ private slots:
         QTest::qWait(1500);QCOMPARE(launches().size(),9);
         engine.dexWallets()->stopNow();
     }
+    // Moving trading XMZ back goes only to the home address the user confirmed (never "whichever
+    // wallet is open"), and the outcome is the wallet's answer: the transaction ID, or the error
+    void xmzReturnGoesHomeAndReportsTheRealOutcome() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path();
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(data)==data.size()
+            && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);};
+        const auto rpc=dir+"/monzero-wallet-rpc",helper=dir+"/helper";
+        QVERIFY(put(rpc,QByteArray("#!/bin/sh\nport=; prev=\nfor a in \"$@\"; do [ \"$prev\" = --rpc-bind-port ] && port=$a; prev=$a; done\n"
+            "echo 'monzero:secret' > \"monzero-wallet-rpc.$port.login\"\nexec sleep 60\n")));
+        // send: fails while the file "refuse" exists, else answers with a transaction hash
+        QVERIFY(put(helper,QStringLiteral("#!/bin/sh\nreq=$(cat)\nok='{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":true,\"address\":\"FTRADING\",\"balanceAtoms\":\"500\",\"unlockedAtoms\":\"500\",\"height\":1'\n"
+            "case \"$req\" in *'\"action\":\"send\"'*) echo \"$req\" >> %1/sends\n"
+            "  if [ -e %1/refuse ]; then echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":false,\"error\":\"not enough unlocked money\"}'; exit 0; fi\n"
+            "  echo \"$ok,\\\"sent\\\":{\\\"txHashes\\\":[\\\"ab12cd\\\"]}}\"; exit 0;; esac\necho \"$ok}\"\n").arg(dir).toUtf8()));
+        const auto digest=[](const QString &p){QFile f(p);f.open(QIODevice::ReadOnly);return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());};
+        const QString home=QStringLiteral("F")+QString(94,QLatin1Char('a')),other=QStringLiteral("F")+QString(94,QLatin1Char('b'));
+        DexEngine engine;
+        QVERIFY(!engine.setXmzHomeAddress(home));   // no trading wallet folder yet
+        QVERIFY(engine.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("state").toString(),QString("ready"),15000);
+        QCOMPARE(engine.dexWalletStatus().value("homeAddress").toString(),QString());
+        // Without a home wallet nothing is sent
+        QVERIFY(!engine.returnXmzHome(""));
+        QVERIFY(!QFile::exists(dir+"/sends"));
+        // Not an address, an integrated address (106), the trading wallet itself: refused
+        for (const auto &bad:{QString("Fshort"),QStringLiteral("F")+QString(105,QLatin1Char('a')),QStringLiteral("F")+QString(93,QLatin1Char('a'))+"0",QString("FTRADING")})
+            QVERIFY2(!engine.setXmzHomeAddress(bad),qPrintable(bad));
+        QVERIFY(engine.setXmzHomeAddress(home));
+        QCOMPARE(engine.xmzHomeAddress(),home);
+        QCOMPARE(engine.dexWalletStatus().value("homeAddress").toString(),home);
+        // A failed send says so and keeps the error
+        put(dir+"/refuse",QByteArray());
+        QVERIFY(engine.returnXmzHome(""));
+        QCOMPARE(engine.dexWalletStatus().value("lastSend").toMap().value("state").toString(),QString("sending"));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("lastSend").toMap().value("state").toString(),QString("failed"),15000);
+        QCOMPARE(engine.dexWalletStatus().value("lastSend").toMap().value("error").toString(),QString("not enough unlocked money"));
+        QFile::remove(dir+"/refuse");
+        // A good one: to the home address, with its transaction ID, also after another wallet was "open"
+        QTRY_VERIFY_WITH_TIMEOUT(!engine.dexWalletStatus().value("busy").toBool(),15000);
+        QVERIFY(engine.returnXmzHome("1.5"));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.dexWalletStatus().value("lastSend").toMap().value("state").toString(),QString("sent"),15000);
+        const auto last=engine.dexWalletStatus().value("lastSend").toMap();
+        QCOMPARE(last.value("to").toString(),home);
+        QCOMPARE(last.value("txHashes").toStringList(),QStringList{"ab12cd"});
+        QFile sends(dir+"/sends");QVERIFY(sends.open(QIODevice::ReadOnly));
+        const auto lines=QString::fromUtf8(sends.readAll()).split('\n',Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(),2);
+        for (const auto &l:lines) {QVERIFY2(l.contains("\"to\":\""+home+"\""),qPrintable(l));QVERIFY(!l.contains(other));}
+        QVERIFY(lines[1].contains("\"atoms\":\"150000000000\""));
+        engine.dexWallets()->stopNow();
+        // The outcome is kept for after a restart (support asks for the transaction ID)
+        DexEngine again;
+        QVERIFY(again.configureDexWallets(dir+"/dex",rpc,digest(rpc),16175,QStringLiteral("--testnet"),helper,digest(helper)));
+        QCOMPARE(again.dexWalletStatus().value("lastSend").toMap().value("txHashes").toStringList(),QStringList{"ab12cd"});
+        QCOMPARE(again.xmzHomeAddress(),home);
+    }
     // Trading set-up says why the trading wallet failed (e.g. it could not create its wallet), not
     // "your trading keys were set up with their own password"; only a wrong password is flagged as one
     void tradingSetupSaysWhyTheTradingWalletFailed() {

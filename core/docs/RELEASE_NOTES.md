@@ -1,3 +1,38 @@
+# Monzero v1.3.15 release notes
+
+Release label: v1.3.15
+
+Monzero v1.3.15 fixes how the desktop wallet (Linux and Windows) moves XMZ out of the trading
+wallet. It changes no consensus rule, no trade message and no fee, and the DEX relays are
+unchanged, so v1.3.13, v1.3.14 and v1.3.15 wallets trade with each other.
+
+## Fixed: moving trading XMZ back
+
+- **It goes to one wallet you chose, never to "whichever wallet is open".** Before, "Move it
+  back" (wallet prompt from the DEX web page, the Exchange card and the Exchange page) and the
+  automatic return after a purchase sent the XMZ to the wallet open at that moment. If you had
+  opened a different wallet (after an upgrade, a restore, or for another account) the XMZ went
+  there. Now the first move back asks you to confirm the open wallet as your **trading home
+  wallet**, and from then on trading XMZ only goes there, also automatically. "Use the open
+  wallet instead" changes it, with its own confirmation.
+- **The address is shown before anything is sent**, with a warning when it is not the wallet
+  open now.
+- **"Sent" only when it was sent.** Before, the wallet said "Sent" as soon as the transfer
+  started, also when it then failed, and it never showed the transaction ID. Now it says
+  "Sending…", then either "Sent to …" with the **transaction ID** (copy button), or "Not sent"
+  with the reason, and that the XMZ is still in the trading wallet.
+- Every send from the trading wallet is recorded with its transaction ID in the DEX folder
+  (sends.jsonl), so it can be found again after a restart.
+- Until you have confirmed a trading home wallet, XMZ you buy stays in the trading wallet
+  instead of moving on by itself; the Exchange page says so.
+
+## If XMZ you moved back with v1.3.14 or earlier did not arrive
+
+It is not lost. Open the DEX page: if the XMZ is still in the trading wallet, the move failed;
+move it back again with v1.3.15. If the trading wallet is empty, it went to the wallet that was
+open at the time: open that wallet (or ask for help with the transaction ID from the trading
+wallet's history). Never send anyone your seed words.
+
 # Monzero v1.3.14 release notes
 
 Release label: v1.3.14

@@ -154,10 +154,9 @@ ColumnLayout {
                 M.StandardButton {
                     objectName: "dexConnectReturnXmz"
                     primary: false
-                    text: qsTr("Move all back to my main balance")
+                    text: qsTr("Move all back…")
                     enabled: card.w.busy !== true && Number(card.w.unlocked) > 0 && card.mainAddress() !== ""
-                    onClicked: card.moveNote = card.dex.sendFromDexWallet(card.mainAddress(), "")
-                        ? qsTr("Sending it back; it shows in your main balance after a few minutes.") : qsTr("That could not start now. Try again in a moment.")
+                    onClicked: connectReturn.start("", card.mainAddress())
                 }
             }
             M.TextPlain {
@@ -188,4 +187,7 @@ ColumnLayout {
         text: qsTr("Trade inside the wallet instead (advanced)") + " ›"
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: card.fullScreenRequested() }
     }
+
+    // Moving trading XMZ back: shows the destination first, then the transaction ID or the error
+    M.DexXmzReturn { id: connectReturn; dex: card.dex }
 }
