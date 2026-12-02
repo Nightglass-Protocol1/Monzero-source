@@ -23,6 +23,8 @@ ColumnLayout {
     readonly property bool connected: (link.account || "") !== ""
     property string tradeError: ""
     property string moveNote: ""
+    readonly property bool walletKeys: (card.w).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.currentWallet
+        && (appWindow.currentWallet.viewOnly === true || (typeof appWindow.currentWallet.isHwBacked === "function" && appWindow.currentWallet.isHwBacked())))
     spacing: 14
 
     function mainAddress() {
@@ -48,18 +50,20 @@ ColumnLayout {
                 objectName: "dexConnectKeysTitle"
                 themeTransition: false; font.bold: true; font.pixelSize: 16; color: M.Style.defaultFontColor
                 text: (card.keysReady ? "✓ " : "1. ") + (card.keysReady ? qsTr("Trading keys unlocked")
+                    : card.walletKeys ? qsTr("Trading uses your XMZ wallet")
                     : card.w.keysExist === true ? qsTr("Unlock your trading keys") : qsTr("Create your trading keys"))
             }
             M.TextPlain {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; color: M.Style.dimmedFontColor; themeTransition: false
                 visible: !card.keysReady
                 text: card.w.keysBusy === true ? qsTr("Working… this can take a minute.")
+                    : card.walletKeys ? qsTr("Trading uses the keys of your XMZ wallet: nothing to set up and no extra password. It starts by itself while your trading home wallet is open.")
                     : card.w.keysExist === true ? qsTr("Enter your trading password.")
                     : qsTr("Choose a password. The keys are made and kept encrypted on this device. Nobody can restore the password for you.")
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !card.keysReady
+                visible: !card.keysReady && !card.walletKeys
                 M.LineEdit { id: password; objectName: "dexConnectPassword"; Layout.fillWidth: true; password: true
                     placeholderText: card.w.keysExist === true ? qsTr("Trading password") : qsTr("New trading password") }
                 M.LineEdit { id: repeat; objectName: "dexConnectPasswordRepeat"; Layout.fillWidth: true; password: true

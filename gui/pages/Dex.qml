@@ -2832,11 +2832,12 @@ Later addresses may be missing from this backup. Payment and active swap recover
                 text: tradingSetup.w.keysReady === true
                     ? qsTr("Trading keys unlocked for this session. Your ETH/BNB trade account: %1").arg(tradingSetup.w.tradeAccount)
                     : tradingSetup.w.keysBusy === true ? qsTr("Setting up your trading keys…")
+                    : tradingSetup.w.keysFromWallet === true ? qsTr("Trading uses the keys of your XMZ wallet: nothing to set up and no extra password. It starts by itself while your trading home wallet is open.")
                     : tradingSetup.w.keysExist === true ? qsTr("Enter your trading password to unlock your trading keys.")
                     : qsTr("Choose a password to create your trading keys. They are made and kept encrypted on this device; nobody else can restore them, so keep the password and back up the key wallet (Advanced: coin wallets).")
             }
             RowLayout {
-                visible: tradingSetup.w.keysReady !== true
+                visible: tradingSetup.w.keysReady !== true && tradingSetup.w.keysFromWallet !== true
                 M.LineEdit { id: keysPassword; objectName: "dexKeysPassword"; Layout.fillWidth: true; password: true; placeholderText: tradingSetup.w.keysExist === true ? qsTr("Trading password") : qsTr("New trading password") }
                 M.LineEdit { id: keysPasswordRepeat; objectName: "dexKeysPasswordRepeat"; Layout.fillWidth: true; password: true; visible: tradingSetup.w.keysExist !== true; placeholderText: qsTr("Repeat the password") }
                 M.StandardButton {

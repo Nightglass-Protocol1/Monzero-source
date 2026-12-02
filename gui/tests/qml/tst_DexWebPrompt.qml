@@ -137,6 +137,16 @@ TestCase {
         compare(middlePanel.filled[1], "125.5")
     }
     function returnDialog() { return popup("dexXmzReturnDialog") }
+    function test_8b_with_wallet_keys_the_page_never_gets_a_password_dialog() {
+        var dialog = popup("dexWebKeysDialog")
+        var before = dex.dexWalletStatus
+        dex.dexWalletStatus = { state: "ready", unlocked: "40", address: "FXtrading", keysExist: false, keysReady: false, keysFromWallet: true }
+        web.keysWanted = true
+        wait(50)
+        verify(!dialog || !dialog.opened)
+        web.keysWanted = false
+        dex.dexWalletStatus = before
+    }
     function test_9_moving_xmz_back_the_first_time_confirms_the_open_wallet_as_home() {
         var dialog = returnDialog()
         web.xmzReturnRequested()

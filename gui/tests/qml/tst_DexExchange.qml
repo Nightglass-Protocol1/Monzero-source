@@ -318,6 +318,26 @@ Item {
             engine.dexWalletStatus = w0
             app.walletPassword = ""
         }
+        // Trading keys from the XMZ wallet: no password form, no quiet try with the wallet password,
+        // a note instead; a message from the engine (another wallet open) is shown as it is
+        function test_wallet_keys_need_no_trading_password() {
+            var w0 = engine.dexWalletStatus
+            app.walletPassword = "wallet-pw"
+            ex.triedWalletPassword = false; engine.calls = []
+            var w = JSON.parse(JSON.stringify(w0)); w.keysReady = false; w.keysExist = false; w.keysFromWallet = true
+            engine.dexWalletStatus = w
+            verify(find(ex, "unlockCard").visible)
+            verify(find(ex, "walletKeysNote").visible)
+            verify(find(ex, "walletKeysNote").text.indexOf("keys of your XMZ wallet") >= 0)
+            verify(!find(ex, "quickSetup").visible)
+            verify(!find(ex, "exchangePassword").visible)
+            w.state = "waiting"; engine.dexWalletStatus = JSON.parse(JSON.stringify(w))
+            verify(find(ex, "walletKeysNote").text.indexOf("Starting trading from your XMZ wallet") === 0)
+            w.keysMessage = "Trading uses your trading home wallet Faaaaaaa…aaaaaa. Open it to trade."; engine.dexWalletStatus = JSON.parse(JSON.stringify(w))
+            compare(JSON.stringify(engine.calls), "[]")   // never a password set-up
+            engine.dexWalletStatus = w0
+            app.walletPassword = ""
+        }
         // Windows under a user folder like "C:\\Users\\Zoë": the trading wallet could not create its
         // wallet. The page says so instead of "set up with their own password" / "still starting".
         function test_a_failed_trading_wallet_says_why() {

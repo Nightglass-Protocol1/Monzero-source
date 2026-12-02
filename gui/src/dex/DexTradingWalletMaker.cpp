@@ -18,7 +18,7 @@ bool makeDexTradingWallet(const QString &walletPath,const QByteArray &password,c
     cryptonote::account_base account;
     account.generate(spend,true,false);
     const std::string address=account.get_public_address_str(network);
-    std::string viewHex=epee::string_tools::pod_to_hex(account.get_keys().m_view_secret_key);
+    std::string viewHex=epee::string_tools::pod_to_hex(unwrap(unwrap(account.get_keys().m_view_secret_key)));
     sodium_memzero(&spend,sizeof spend);
     auto *manager=Monero::WalletManagerFactory::getWalletManager();
     std::string pw(password.constData(),size_t(password.size()));

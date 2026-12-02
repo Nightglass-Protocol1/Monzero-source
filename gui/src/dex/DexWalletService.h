@@ -60,6 +60,8 @@ public:
     using WalletMaker=std::function<bool(const QString &walletPath,const QByteArray &password,const QByteArray &spendKeyHex,quint64 restoreHeight,const QString &networkFlag)>;
     void setWalletMaker(WalletMaker maker) {m_maker=std::move(maker);}
     void setWaitForTradingKey(bool wait) {m_waitForKey=wait;}
+    // Password keys chosen after all: stop waiting, the helper opens (or creates) the wallet as before
+    void stopWaitingForTradingKey();
     QString tradingWalletPath() const {return m_root+"/xmz-wallet/wallets/"+QStringLiteral("dex");}
     bool tradingWalletExists() const;
     bool createTradingWallet(const QByteArray &spendKeyHex,quint64 restoreHeight);

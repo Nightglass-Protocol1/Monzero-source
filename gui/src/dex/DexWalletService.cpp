@@ -320,6 +320,11 @@ bool DexWalletService::tradingWalletExists() const {
     return !m_root.isEmpty() && QFile::exists(tradingWalletPath()+".keys");
 }
 
+void DexWalletService::stopWaitingForTradingKey() {
+    m_waitForKey=false;
+    if (m_state=="waiting" && m_main) {m_state="starting";emit changed();openWallet();}
+}
+
 bool DexWalletService::createTradingWallet(const QByteArray &spendKeyHex,quint64 restoreHeight) {
     if (m_coin!="xmz" || m_state!="waiting" || !m_main) return false;
     if (!tradingWalletExists()) {

@@ -1909,6 +1909,14 @@ void DexEngine::makeTradingWalletWhenWaiting() {
 }
 bool DexEngine::setUpTradingKeys(const QString &password) {
     if (m_keysBusy || !m_keysSetupPassword.isEmpty() || password.isEmpty()) return false;
+    // A device already trading with its wallet's keys never gets password keys on top
+    const auto marker=walletKeysMarkerPath();
+    if (!marker.isEmpty() && QFile::exists(marker)) {
+        m_keysPasswordWrong=false;m_keysMessage=tr("Trading uses your XMZ wallet's keys: open your trading home wallet to trade.");emit dexWalletChanged();return false;
+    }
+    // A wallet without its own spend key (view-only, hardware) trades with password keys: the trading
+    // wallet is then made by the helper as before, not from wallet keys
+    m_dexWallets->stopWaitingForTradingKey();
     if (usingTradeKeyStore()) {
         const auto path=tradeKeyStorePath();
         if (path.isEmpty()) {m_keysPasswordWrong=false;m_keysMessage=tr("The trading wallet is not ready yet.");emit dexWalletChanged();return false;}

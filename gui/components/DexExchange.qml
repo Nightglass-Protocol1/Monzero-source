@@ -489,9 +489,12 @@ ColumnLayout {
     property bool triedWalletPassword: false
     property bool typedPassword: false
     property bool ownPassword: false            // the user chose to type a trading password instead
+    // Trading keys come from the open XMZ wallet (main.qml unlocks them): no password form at all
+    readonly property bool walletKeys: (ex.wallet).keysFromWallet === true && !(typeof appWindow !== "undefined" && appWindow.currentWallet
+        && (appWindow.currentWallet.viewOnly === true || (typeof appWindow.currentWallet.isHwBacked === "function" && appWindow.currentWallet.isHwBacked())))
     readonly property bool unlockShown: !keysReady && wallet.state !== undefined && wallet.state !== "unconfigured"
     function tryWalletPassword() {
-        if (triedWalletPassword || walletPassword === "" || wallet.keysExist !== true || wallet.keysBusy === true || wallet.keysHelperReview) return
+        if (walletKeys || triedWalletPassword || walletPassword === "" || wallet.keysExist !== true || wallet.keysBusy === true || wallet.keysHelperReview) return
         triedWalletPassword = true
         dex.setUpTradingKeys(walletPassword)
     }
@@ -545,7 +548,7 @@ ColumnLayout {
                 id: quickSetup
                 objectName: "quickSetup"
                 Layout.fillWidth: true; spacing: 8
-                visible: !ex.wallet.keysHelperReview && ex.wallet.keysExist !== true && ex.wallet.keysBusy !== true && ex.walletPassword !== "" && !ex.ownPassword
+                visible: !ex.walletKeys && !ex.wallet.keysHelperReview && ex.wallet.keysExist !== true && ex.wallet.keysBusy !== true && ex.walletPassword !== "" && !ex.ownPassword
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: M.Style.defaultFontColor
                     text: qsTr("Trading needs a one-time setup. Your trading keys are made on this computer and protected with your wallet password.")
@@ -564,7 +567,13 @@ ColumnLayout {
                 }
             }
             Text {
-                visible: !ex.wallet.keysHelperReview && !quickSetup.visible
+                objectName: "walletKeysNote"
+                visible: ex.walletKeys && !ex.wallet.keysHelperReview
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: M.Style.defaultFontColor
+                text: ex.wallet.state === "waiting" || ex.wallet.keysBusy === true ? qsTr("Starting trading from your XMZ wallet…") : qsTr("Trading uses the keys of your XMZ wallet: nothing to set up and no extra password. It starts by itself while your trading home wallet is open.")
+            }
+            Text {
+                visible: !ex.walletKeys && !ex.wallet.keysHelperReview && !quickSetup.visible
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: M.Style.defaultFontColor
                 text: ex.wallet.keysBusy === true ? qsTr("Setting up your trading keys…")
                     : ex.wallet.keysExist === true && ex.triedWalletPassword && !ex.typedPassword && ex.wallet.keysPasswordWrong === true ? qsTr("Your trading keys were set up with their own password, not your wallet password. Enter it to start trading.")
@@ -573,7 +582,7 @@ ColumnLayout {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: ex.wallet.keysBusy !== true && !ex.wallet.keysHelperReview && !quickSetup.visible
+                visible: !ex.walletKeys && ex.wallet.keysBusy !== true && !ex.wallet.keysHelperReview && !quickSetup.visible
                 M.LineEdit { id: pw; objectName: "exchangePassword"; Layout.fillWidth: true; password: true; fontSize: 15; inputPaddingTop: 8; inputPaddingBottom: 8
                              placeholderText: ex.wallet.keysExist === true ? qsTr("Trading password") : qsTr("New trading password"); placeholderFontSize: 15
                              onAccepted: unlockButton.go() }
@@ -591,7 +600,7 @@ ColumnLayout {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.errorColor
                 // A wrong password: not after the quiet try with the wallet password, only after the
                 // user typed one. Any other failure (e.g. the trading wallet could not start): always.
-                visible: (ex.wallet.keysMessage || "") !== "" && (ex.typedPassword || !ex.triedWalletPassword || ex.wallet.keysPasswordWrong !== true)
+                visible: (ex.wallet.keysMessage || "") !== "" && (ex.walletKeys || ex.typedPassword || !ex.triedWalletPassword || ex.wallet.keysPasswordWrong !== true)
                 text: ex.wallet.keysMessage || ""
             }
         }
