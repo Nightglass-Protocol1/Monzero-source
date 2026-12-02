@@ -1,4 +1,5 @@
 #include "../DexDeployment.h"
+#include "../DexWalletDerivedKeys.h"
 #include "../DexTradeKeyStore.h"
 #include "../DexRiskControl.h"
 #include "../LightWalletProfile.h"
@@ -866,6 +867,27 @@ private slots:
         QVERIFY(engine.setXmzNode("203.0.113.5:26175"));
         QTest::qWait(1500);QCOMPARE(launches().size(),9);
         engine.dexWallets()->stopNow();
+    }
+    // Trading keys from the user's own XMZ wallet: fixed vectors (computed independently with
+    // Python's hmac/hashlib), the same keys every time, nothing from view-only or bad keys
+    void tradingKeysDeriveFromTheWalletsSpendKey() {
+        auto k=DexWalletDerivedKeys::derive("0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0");
+        QVERIFY(k.ok);
+        QCOMPARE(k.swapSeedHex,QByteArray("a3acaef709581333e62fee6c6d389db82bf5c39ea024d65d1308dbe4e93570ad"));
+        QCOMPARE(k.evmKeyHex,QByteArray("0028c037fa7ddb557f6090b0cdc0ec6d306d9156917472c723ae1ce9f2b68d85"));
+        QCOMPARE(k.xmzTradingSpendKeyHex,QByteArray("c949bcfbac33bd2ed080a328333de9ee48c26351fc890a3dac1a3a302f3ad900"));
+        auto upper=DexWalletDerivedKeys::derive("0F1E2D3C4B5A69788796A5B4C3D2E1F00112233445566778899AABBCCDDEEFF0");
+        QCOMPARE(upper.evmKeyHex,k.evmKeyHex);
+        auto one=DexWalletDerivedKeys::derive("01"+QString(62,QLatin1Char('0')));
+        QVERIFY(one.ok);
+        QCOMPARE(one.swapSeedHex,QByteArray("f2a06e0cc47f67fdd561fd583b1df856622a6de9df500ea32bc8c57e5914588e"));
+        QCOMPARE(one.evmKeyHex,QByteArray("5c27df20e5e56910deb5fa3bb6bf54a4c6d7e0b656325e6b5667233e28534efc"));
+        QCOMPARE(one.xmzTradingSpendKeyHex,QByteArray("72c7d345397060ef9ea762e55ffd97d994a8f3899e8146210b707336f1da6202"));
+        // View-only / hardware wallets (no spend key), wrong lengths, not hex
+        for (const auto &bad:{QString(),QString(64,QLatin1Char('0')),QString(63,QLatin1Char('a')),QString(66,QLatin1Char('a')),QString("zz")+QString(62,QLatin1Char('a'))})
+            QVERIFY2(!DexWalletDerivedKeys::derive(bad).ok,qPrintable(bad));
+        DexWalletDerivedKeys::wipe(k);
+        QVERIFY(!k.ok);QVERIFY(k.swapSeedHex.isEmpty() && k.evmKeyHex.isEmpty() && k.xmzTradingSpendKeyHex.isEmpty());
     }
     // Moving trading XMZ back goes only to the home address the user confirmed (never "whichever
     // wallet is open"), and the outcome is the wallet's answer: the transaction ID, or the error
