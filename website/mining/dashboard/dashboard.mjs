@@ -21,10 +21,12 @@ async function lookup(value) {
   cancel();const id=generation,monitorEpoch=alertEpoch;controller=new AbortController();const requestController=controller;const timer=setTimeout(()=>requestController.abort(),16000);
   status.textContent='Loading pool observation…';
   try {
-    const response=await fetch('api.php',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address:value}),signal:controller.signal,cache:'no-store',referrerPolicy:'no-referrer'});
+    const ask=()=>fetch('api.php',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address:value}),signal:controller.signal,cache:'no-store',referrerPolicy:'no-referrer'});
+    let response=await ask();
+    if(response.status===503&&id===generation){await new Promise(r=>setTimeout(r,1500));if(id!==generation)return;response=await ask();}  // busy for a moment: one quiet retry
     const data=await response.json();
     if(id!==generation)return;
-    if(!response.ok || data.schema!=='monzero-pool-miner-view-v1')throw new Error(response.status===429?'Lookup limit reached. Try again in one minute.':'Pool observation unavailable. Try again later.');
+    if(!response.ok || data.schema!=='monzero-pool-miner-view-v1')throw new Error(response.status===429?'Lookup limit reached. Try again in one minute.':response.status===503?'The pool lookup is busy right now. Try again in a few seconds.':response.status===400?'Enter a public XMZ mining address. Do not enter keys or seed words.':'Pool observation unavailable. Try again later.');
     if(!Number.isSafeInteger(data.observed_at)||data.observed_at<=0)throw new Error('Pool timestamp unavailable.');
     if(collect.checked){const next=appendObservation(samples,data,historyGap);const skipped=next===samples;if(!skipped)historyGap=false;samples=next;renderHistory();if(skipped)historyStatus.textContent=`${samples.length} observations retained. Duplicate or earlier response time skipped.`;}
     checkAlerts(data,monitorEpoch);
