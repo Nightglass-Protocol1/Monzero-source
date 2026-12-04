@@ -407,8 +407,21 @@ ColumnLayout {
         if (dex && typeof dex.setTradeFromWallets === "function") dex.setTradeFromWallets(appAvailable)
         syncTradeWallets()
     }
-    onAppAvailableChanged: syncTradeFromWallets()
-    Component.onCompleted: syncTradeFromWallets()
+    onAppAvailableChanged: { syncTradeFromWallets(); attachApp() }
+    Component.onCompleted: { syncTradeFromWallets(); attachApp() }
+    // Trading from the app's wallets needs the app: connect to it (or start it hidden, as the Wallets
+    // area does) once each time this page shows, unless the user stopped it
+    property bool appAttachTried: false
+    function attachApp() {
+        if (!visible) { appAttachTried = false; return }
+        if (appAttachTried || !walletTrading || apps === null || appCanTrade) return
+        // "stopped" with a message: closed by the user (or it crashed); without one: never started yet
+        if ((apps.status === "stopped" && (apps.message || "") !== "") || apps.status === "starting" || apps.status === "connecting") return
+        appAttachTried = true
+        apps.activate()
+    }
+    onVisibleChanged: attachApp()
+    onWalletTradingChanged: attachApp()
     property var walletBalances: ({})      // coin -> balance of the wallet it trades from (coin)
     // What a coin's trades pay from: the chosen wallet, or (direct pairs, no app) the trade account; -1 unknown
     function balanceOf(c) {
@@ -926,6 +939,7 @@ ColumnLayout {
             coinBalance: ex.coinBalance
             xmzBalance: ex.xmrPair ? ex.xmrBalance : ex.xmzBalance
             blockedReason: ex.blockedReason
+            fromWallet: ex.walletMode ? (ex.tradeWallet.name || "") : ""
             limitCheck: ex.chainId > 0 && typeof ex.dex.evmOrderRefusal === "function"
                         ? function (coinText, xmzText) { return ex.xmrPair ? ex.dex.xmrOrderRefusal(ex.chainId, coinText, xmzText) : ex.dex.evmOrderRefusal(ex.chainId, coinText, xmzText) } : null
             limitTick: ex.riskTick

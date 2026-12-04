@@ -19,6 +19,15 @@
 //! OWNER_INDEX (1) / CLAIMER_INDEX (0), EVM_RPC (Sepolia publicnode), XMZ_NODE (127.0.0.1:16175),
 //! FUNDER_RPC (a testnet wallet RPC that pays the claimer 20 tXMZ; 127.0.0.1:16183),
 //! WALLET_RPC_BIN, VALUE_WEI (10^16), XMZ_ATOMS (10 tXMZ).
+//!
+//! ONLY=maker: this run is only the maker; another app (e.g. the desktop app under test) takes the
+//! offer. HALT=agreed then stops right after the keys are agreed, as a trader that vanishes: the
+//! other side must get its coins back by itself.
+//!
+//! WALLET_KEYS=maker|taker|both: that side trades from the user's own wallet, as the desktop app
+//! does with a Monzero Wallet app wallet (swapKeys.walletKeys): its account key is the wallet's,
+//! the coins lock from it and come back to it, and a payout is refused. The run prints the
+//! wallet's balance before and after and checks the refusal.
 
 use hmac::{Hmac, Mac};
 use monzero_dex_evm::evm_key::evm_account;
@@ -55,6 +64,12 @@ fn evm_coin() -> &'static str {
     } else {
         "ETH"
     }
+}
+
+/// Does this side trade from the user's own wallet (swapKeys.walletKeys)?
+fn wallet_keys(name: &str) -> bool {
+    let v = env("WALLET_KEYS", "");
+    v == "both" || v == name
 }
 
 fn evm_rpc() -> String {
@@ -222,12 +237,16 @@ impl Side {
         let key = evm_account(seed, index).unwrap();
         let tick = json!({
             "evmRpc": evm_rpc(),
-            "swapKeys": {"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes())},
+            "swapKeys": if wallet_keys(name) {
+                json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes()), "walletKeys": true})
+            } else {
+                json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes())})
+            },
             "mainWallet": main_ep,
             "swapWallet": swap_ep,
             "witnessDaemons": env("WITNESSES", "").split(',').filter(|w| !w.is_empty()).collect::<Vec<_>>(),
         });
-        log(format!("{name}: account {}", key.address()));
+        log(format!("{name}: account {}{}", key.address(), if wallet_keys(name) { " (the user's own wallet: walletKeys)" } else { "" }));
         (Side { name, dir: dir.join("trade"), tick, address: key.address().to_string(), _procs: procs }, main)
     }
 
@@ -307,6 +326,10 @@ async fn main() {
     let accounts: Value = serde_json::from_str(&std::fs::read_to_string(env("ACCOUNTS_FILE", &format!("{home}/.config/monzero-dex/eth-sepolia-accounts.json"))).unwrap()).unwrap();
     let seed = bip39_seed(accounts["mnemonic"].as_str().unwrap());
     let (maker, maker_main) = Side::new("maker", &run, &seed, env("OWNER_INDEX", "1").parse().unwrap()).await;
+    if env("ONLY", "") == "maker" {
+        maker_alone(&run, &maker, &maker_main).await;
+        return;
+    }
     let (taker, taker_main) = Side::new("taker", &run, &seed, env("CLAIMER_INDEX", "0").parse().unwrap()).await;
     // Who locks the chain's coin (payer) and who sells the private coin and claims (seller)
     let (payer, seller, seller_main) = if sell() { (&taker, &maker, &maker_main) } else { (&maker, &taker, &taker_main) };
@@ -323,6 +346,16 @@ async fn main() {
         let r = funder.call("transfer", json!({"destinations": [{"amount": amount, "address": address}], "ring_size": 16})).await.unwrap();
         std::fs::write(run.join("funded"), r.to_string()).unwrap();
         log(format!("{} funded {amount} atoms: {}", seller.name, r["tx_hash"]));
+    }
+
+    // Wallet sides: their balance before the trade (gas spent is the only difference to the value)
+    let mut before = vec![];
+    for side in [&maker, &taker] {
+        if wallet_keys(side.name) {
+            let b = evm_balance(&side.address).await;
+            log(format!("{} wallet {} holds {b} wei before the trade", side.name, side.address));
+            before.push((side, b));
+        }
     }
 
     // 1. The maker posts its offer (buy-xmz, or sell-xmz)
@@ -430,6 +463,15 @@ async fn main() {
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
 
+    // Wallet sides: the coins came back to (or left from) the wallet itself; nothing to pay out
+    for (side, b) in &before {
+        let after = evm_balance(&side.address).await;
+        log(format!("{} wallet {} holds {after} wei after the trade ({:+} wei)", side.name, side.address, after as i128 - *b as i128));
+        let p = side.call("payout", json!({"payoutAddress": "0x000000000000000000000000000000000000dEaD"})).await;
+        assert!(p["ok"] != true, "{}: a payout from a wallet trade must be refused: {p}", side.name);
+        log(format!("{} payout refused as it should be: {}", side.name, p["error"]));
+    }
+
     // No swap (a refund or an abort): every coin is back with its owner, nothing to report
     if !last.iter().all(|stage| stage.contains("Swapped")) {
         println!("NO SWAP: {} / {}", last[0], last[1]);
@@ -453,4 +495,74 @@ async fn main() {
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
     panic!("the relay never recorded the trade");
+}
+
+/// ONLY=maker: post, wait to be taken (by another app), approve, step to the end
+async fn maker_alone(run: &Path, maker: &Side, maker_main: &WalletRpc) {
+    if sell() && !run.join("funded").exists() {
+        let address = maker_main.call("get_address", json!({})).await.unwrap()["address"].as_str().unwrap().to_string();
+        let funder = WalletRpc::new(&format!("http://{}", env("FUNDER_RPC", "127.0.0.1:16183")), None);
+        let amount: u64 = env("FUND_ATOMS", &(2 * xmz_atoms().parse::<u64>().unwrap()).to_string()).parse().unwrap();
+        let r = funder.call("transfer", json!({"destinations": [{"amount": amount, "address": address}], "ring_size": 16})).await.unwrap();
+        std::fs::write(run.join("funded"), r.to_string()).unwrap();
+        log(format!("maker funded {amount} atoms: {}", r["tx_hash"]));
+    }
+    if !maker.dir.join("listing.json").exists() {
+        let offer = json!({"offer": {"chainId": chain_id(), "side": if sell() { "sell-xmz" } else { "buy-xmz" }, "valueWei": env("VALUE_WEI", "10000000000000000"), "xmzAtoms": xmz_atoms(), "lifetimeSecs": 6 * 3600}});
+        let mut r = maker.call("post", offer.clone()).await;
+        for round in 0..90 {
+            if r["ok"] == true || !r["error"].as_str().unwrap_or("").contains("unlocked") {
+                break;
+            }
+            if round % 5 == 0 {
+                log(format!("maker: {}", r["error"]));
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            r = maker.call("post", offer.clone()).await;
+        }
+        assert_eq!(r["ok"], true, "post: {r}");
+    }
+    let id = serde_json::from_str::<Value>(&std::fs::read_to_string(maker.dir.join("listing.json")).unwrap()).unwrap()["listing"]["listing"]["id"].clone();
+    log(format!("maker: offer {id} is up on the relay; waiting to be taken"));
+    if !maker.dir.join("journal.json").exists() || std::fs::read_to_string(maker.dir.join("journal.json")).map(|t| t.trim().is_empty()).unwrap_or(true) {
+        for round in 0.. {
+            let s = maker.call("serve", json!({})).await;
+            if s["ok"] == true && s["taken"] == true {
+                log(format!("maker: taken by {}", s["takenBy"]));
+                break;
+            } else if s["ok"] != true && round % 8 == 0 {
+                log(format!("maker: {}", s["error"]));
+            }
+            assert!(round < 2400, "never taken");
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    }
+    if env("HALT", "") == "agreed" {
+        println!("HALTED after agreement (HALT=agreed): this maker does nothing more");
+        return;
+    }
+    let s = maker.call("status", json!({})).await;
+    let a = maker.call("approve", json!({"commitment": s["commitment"]})).await;
+    assert_eq!(a["ok"], true, "maker approve: {a}");
+    let mut last = String::new();
+    for round in 0.. {
+        let t = maker.call("tick", json!({})).await;
+        if t["ok"] != true {
+            if round % 20 == 0 {
+                log(format!("maker: {}", t["error"]));
+            }
+        } else {
+            let stage = t["stage"].as_str().unwrap_or("?").to_string();
+            if stage != last {
+                log(format!("maker -> {stage}"));
+                last = stage;
+            }
+            if t["done"] == true {
+                println!("MAKER DONE: {last}");
+                return;
+            }
+        }
+        assert!(round < 4000, "the swap did not finish");
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
 }

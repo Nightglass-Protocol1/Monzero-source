@@ -82,6 +82,7 @@ Item {
         property int apiVersion: 2
         property bool canTradeFromWallets: true
         property string status: "ready"
+        property string message: ""
         property var dexWallets: [ { network: "SOL", name: "sol-main", address: "So1Home1111111111111111111111111111111111", preferred: true },
                                    { network: "ETH", name: "eth-main", address: "0x00000000000000000000000000000000000000e1", preferred: true } ]
         property var payment: ({})
@@ -771,6 +772,22 @@ Item {
             press("tradeFromStart")
             compare(appStub.activated, before + 1)
             appStub.apiVersion = 2; appStub.status = "ready"
+            fromWallets(false)
+        }
+        function test_the_exchange_attaches_to_the_app_by_itself_once_per_visit() {
+            fromWallets(false)
+            appStub.canTradeFromWallets = false; appStub.status = "stopped"; appStub.message = ""   // never started
+            var before = appStub.activated
+            ex.apps = appStub; engine.tradeFromWallets = true
+            compare(appStub.activated, before + 1)
+            engine.tradeFromWallets = false; engine.tradeFromWallets = true
+            compare(appStub.activated, before + 1)          // not again on the same visit
+            ex.visible = false; ex.visible = true
+            compare(appStub.activated, before + 2)          // a new visit tries again
+            appStub.status = "stopped"; appStub.message = "The wallet app was closed."
+            ex.visible = false; ex.visible = true
+            compare(appStub.activated, before + 2)          // the user closed it: left alone
+            appStub.status = "ready"; appStub.message = ""; appStub.apiVersion = 2
             fromWallets(false)
         }
         function test_the_order_waiting_for_the_pin_is_shown_and_cleared() {

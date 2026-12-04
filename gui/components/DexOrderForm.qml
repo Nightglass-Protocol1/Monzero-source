@@ -28,6 +28,7 @@ Rectangle {
     // A text written for XMZ, for this pair's coin
     function b(t) { return base === "XMZ" ? t : String(t).replace(/XMZ/g, base) }
     property string blockedReason: ""      // why no order can be placed now ("" when it can)
+    property string fromWallet: ""         // the Monzero Wallet app wallet orders run from ("": the trade account)
     // function(coinText, xmzText) -> why the operator caps refuse an order of that size ("" when allowed)
     property var limitCheck: null
     property int limitTick: 0              // bumped when the caps document changes, to check again
@@ -476,11 +477,13 @@ Rectangle {
         if (type === "market" && plan && plan.ok) {
             return (buying ? b(qsTr("You buy %1 XMZ for %2 %3.")) : b(qsTr("You sell %1 XMZ for %2 %3.")))
                        .arg(X.amount(plan.atoms / unit, 4)).arg(X.plain(plan.coin, 8)).arg(coin)
-                 + " " + qsTr("The app agrees the swap with the offer's maker; you then approve the lock in the trade panel below. Network fees are extra.")
+                 + " " + (fromWallet !== "" ? qsTr("You confirm it in Monzero Wallet (PIN or wallet password); it then runs from your wallet \"%1\" by itself. Network fees are extra.").arg(fromWallet)
+                                            : qsTr("The app agrees the swap with the offer's maker; you then approve the lock in the trade panel below. Network fees are extra."))
         }
         if (type === "limit" && limitCoin !== "") {
             return (buying ? b(qsTr("Your offer: buy %1 XMZ for %2 %3, open for %4.")) : b(qsTr("Your offer: sell %1 XMZ for %2 %3, open for %4.")))
                        .arg(X.amount(amountAtoms / unit, 4)).arg(limitCoin).arg(coin).arg(X.lifetimeText(hours))
+                 + (fromWallet !== "" ? " " + qsTr("You confirm it in Monzero Wallet (PIN or wallet password); it then runs from your wallet \"%1\".").arg(fromWallet) : "")
                  + (hours > 24 ? " " + qsTr("Keep this wallet running when you can: a taker is answered only while it runs.") : "")
                  + (partialOn ? " " + b(qsTr("Others may take any part from %1 XMZ.")).arg(X.amount(minXmz, 4)) : "")
                  + " " + qsTr("You can cancel it while it is open.")
