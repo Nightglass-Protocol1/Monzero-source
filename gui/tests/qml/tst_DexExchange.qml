@@ -62,6 +62,29 @@ Item {
         function refreshXmrOffers(coin) { calls.push(["refreshXmr", coin]); return true }
         function postXmrOffer(chainId, side, coin, xmr, hours, min, renew) { calls.push(["postXmr", chainId, side, coin, xmr, hours, min].concat(renew ? ["renew"] : [])); return true }
         function xmrOrderRefusal(chainId, coin, xmr) { return Number(coin) > capCoin ? "This order is above the per-trade limit." : "" }
+        function payoutEvmTrade(to) { calls.push(["payout", to]); return true }
+        function returnEvmFunds(chainId, to) { calls.push(["withdraw", chainId, to]); return true }
+    }
+    // Stand-in for the Monzero Wallet app link (otherWallets, OtherWalletsBridge)
+    QtObject {
+        id: appStub
+        signal changed()
+        property bool available: true
+        property bool canPay: true
+        property int apiVersion: 2
+        property string status: "ready"
+        property var dexWallets: [ { network: "SOL", name: "sol-main", address: "So1Home1111111111111111111111111111111111", preferred: true },
+                                   { network: "ETH", name: "eth-main", address: "0x00000000000000000000000000000000000000e1", preferred: true } ]
+        property var payment: ({})
+        property var pays: []
+        property int activated: 0
+        function dexWalletFor(c) {
+            var n = c === "USDT" ? "SOL" : c === "USDT-BSC" ? "BNB" : c
+            for (var i = 0; i < dexWallets.length; ++i) if (dexWallets[i].network === n) return dexWallets[i]
+            return ({})
+        }
+        function pay(coin, amount, to, wallet, purpose) { pays.push([coin, amount, to, wallet, purpose]); payment = { state: "requesting", coin: coin, amount: amount, to: to }; changed(); return true }
+        function activate() { activated++ }
     }
     M.DexExchange { id: ex; width: root.width; dex: engine; fetchEnabled: false }
 
@@ -596,6 +619,94 @@ Item {
             engine.exportTradeHistory("file:///home/me/Documents")
             compare(JSON.stringify(engine.calls), JSON.stringify([["exportHistory", "file:///home/me/Documents"]]))
             compare(find(ex, "exportHistoryResult").text, "3 trade(s) saved to file:///home/me/Documents/monzero-dex-trades-2026-11-24.csv")
+        }
+            function test_funds_pay_in_from_the_monzero_wallet_app() {
+            ex.apps = appStub; appStub.canPay = true; appStub.pays = []; appStub.payment = ({})
+            ex.pick("SOL")
+            ex.bottomTab = "funds"
+            wait(20)
+            verify(find(ex, "fundsFromApp").visible)
+            compare(find(ex, "fundsFromAppTitle").text, "Pay in from Monzero Wallet \"sol-main\"")
+            find(ex, "fundsFromAppAmount").text = "0.25"
+            press("fundsFromApp")
+            compare(appStub.pays.length, 1)
+            compare(appStub.pays[0].slice(0, 4), ["SOL", "0.25", "11111111111111111111111111111112", "sol-main"])
+            verify(appStub.pays[0][4].indexOf("your own SOL trade account") >= 0)
+            appStub.payment = { state: "waiting", coin: "SOL", amount: "0.25", to: "11111111111111111111111111111112" }
+            verify(find(ex, "fundsFromAppText").text.indexOf("Confirm the payment of 0.25 SOL in the Monzero Wallet window") === 0)
+            // while it waits in the app, the button is off
+            verify(!find(ex, "fundsFromAppButton").enabled)
+            appStub.payment = { state: "sent", coin: "SOL", amount: "0.25", to: "11111111111111111111111111111112", txid: "5sig" }
+            compare(find(ex, "fundsFromAppText").text, "Monzero Wallet sent 0.25 SOL. Transaction: 5sig")
+            // a payment to another account is not shown here
+            appStub.payment = { state: "failed", coin: "ETH", amount: "1", to: "0x00000000000000000000000000000000000000a1", error: "x" }
+            verify(find(ex, "fundsFromAppText").text.indexOf("Transaction") < 0)
+            // the app is not running: the button starts it
+            appStub.canPay = false
+            compare(find(ex, "fundsFromAppButton").text, "Start Monzero Wallet")
+            var before = appStub.activated
+            press("fundsFromApp")
+            compare(appStub.activated, before + 1)
+            compare(appStub.pays.length, 1)
+            appStub.canPay = true; appStub.payment = ({})
+            // no wallet of that network in the app
+            ex.pick("USDT-BSC")
+            wait(20)
+            verify(find(ex, "fundsFromAppText").text.indexOf("Monzero Wallet has no ") === 0)
+            verify(!find(ex, "fundsFromAppButton").visible)
+            ex.pick("SOL")
+            ex.apps = null
+        }
+        function test_payouts_go_to_the_app_wallet_unless_an_address_was_typed() {
+            ex.apps = appStub
+            ex.setWithdrawTo("SOL", "")
+            compare(ex.payoutTo("SOL"), "So1Home1111111111111111111111111111111111")
+            verify(ex.payoutIsApp("SOL"))
+            ex.setWithdrawTo("SOL", "So1Typed111111111111111111111111111111111")
+            compare(ex.payoutTo("SOL"), "So1Typed111111111111111111111111111111111")
+            verify(!ex.payoutIsApp("SOL"))
+            ex.setWithdrawTo("SOL", "")
+            ex.apps = null
+            compare(ex.payoutTo("SOL"), "")
+        }
+        function test_a_finished_trade_pays_out_to_the_app_wallet_once() {
+            ex.apps = appStub
+            ex.setWithdrawTo("SOL", "")
+            engine.calls = []
+            engine.evmTradeStatus = { configured: true, coin: "SOL", awaitingFunding: {}, startRefusal: "", busy: false,
+                                      snapshot: { done: true, role: "owner", stage: "Done(Refunded)", offer: { id: "0xdone1", chainId: 501000101, value: "1", xmzAmount: "1" } } }
+            compare(JSON.stringify(engine.calls.filter(function (c) { return c[0] === "payout" })), JSON.stringify([["payout", "So1Home1111111111111111111111111111111111"]]))
+            // the same trade again (a status refresh): not twice
+            engine.evmTradeStatus = JSON.parse(JSON.stringify(engine.evmTradeStatus))
+            appStub.changed()
+            compare(engine.calls.filter(function (c) { return c[0] === "payout" }).length, 1)
+            // a typed address: no automatic payout (the button stays)
+            ex.setWithdrawTo("SOL", "So1Typed111111111111111111111111111111111")
+            engine.evmTradeStatus = { configured: true, coin: "SOL", awaitingFunding: {}, startRefusal: "", busy: false,
+                                      snapshot: { done: true, role: "owner", stage: "Done(Swapped)", offer: { id: "0xdone2", chainId: 501000101, value: "1", xmzAmount: "1" } } }
+            compare(engine.calls.filter(function (c) { return c[0] === "payout" }).length, 1)
+            ex.setWithdrawTo("SOL", "")
+            // a running trade is never paid out
+            engine.evmTradeStatus = { configured: true, coin: "SOL", awaitingFunding: {}, startRefusal: "", busy: false,
+                                      snapshot: { done: false, role: "owner", stage: "Locked", offer: { id: "0xrun", chainId: 501000101, value: "1", xmzAmount: "1" } } }
+            compare(engine.calls.filter(function (c) { return c[0] === "payout" }).length, 1)
+            engine.evmTradeStatus = { configured: false }
+            ex.apps = null
+        }
+        function test_a_trade_waiting_for_funds_pays_the_exact_amount_from_the_app() {
+            ex.apps = appStub; appStub.pays = []; appStub.payment = ({}); appStub.canPay = true
+            engine.evmTradeStatus = { configured: true, coin: "SOL", account: "So1TradeAcct11111111111111111111111111111", startRefusal: "", busy: false,
+                                      awaitingFunding: { neededWei: "250000001", haveWei: "1", missingWei: "250000000" },
+                                      snapshot: { done: false, role: "owner", stage: "Start", offer: { id: "0xf1", chainId: 501000101, value: "250000001", xmzAmount: "1" } } }
+            wait(20)
+            var b = find(ex, "fundingFromAppButton")
+            verify(b.visible)
+            compare(b.text, "Pay 0.25 SOL from Monzero Wallet")
+            b.clicked(null)
+            compare(appStub.pays.length, 1)
+            compare(appStub.pays[0].slice(0, 4), ["SOL", "0.25", "So1TradeAcct11111111111111111111111111111", "sol-main"])
+            engine.evmTradeStatus = { configured: false }
+            ex.apps = null
         }
             function test_the_monero_wallet_shows_and_sends_from_the_funds_tab() {
             ex.bottomTab = "funds"

@@ -22,6 +22,15 @@ Rectangle {
 
     // The user's own wallet (MetaMask), optional: shown as the place to fund from and pay out to
     property string externalWallet: ""
+    // The Monzero Wallet app's wallet for this coin (Wallets area), optional: "" = none or the app is
+    // not running. appPayment = otherWallets.payment; appCanPay = the app answers pay requests.
+    property string appWalletName: ""
+    property bool appCanPay: false
+    property var appPayment: ({})
+    property bool appAvailable: false        // the app is installed (it can be started)
+    property string payoutWalletName: ""     // set when externalWallet is that app wallet's address
+    signal payFromApp(string amount, string to)
+    signal startApp()
     signal approve(string commitment)
     signal refresh()
     signal payoutRequested()
@@ -73,6 +82,28 @@ Rectangle {
         while (whole.length > 3) { out = "," + whole.slice(-3) + out; whole = whole.slice(0, -3) }
         parts[0] = whole + out
         return parts.join(".")
+    }
+    // Base units (a decimal string, no float) -> the exact coin amount, e.g. "1500000000000000", 18 -> "0.0015"
+    function exact(units, decimals) {
+        var u = String(units || "").replace(/^0+/, "")
+        if (!/^[0-9]*$/.test(u)) return ""
+        if (u === "") return ""
+        while (u.length <= decimals) u = "0" + u
+        var whole = u.slice(0, u.length - decimals), frac = u.slice(u.length - decimals).replace(/0+$/, "")
+        return frac === "" ? whole : whole + "." + frac
+    }
+    // One line about the last Monzero Wallet payment to `to` ("" when there is none)
+    function appPaymentLine(p, to) {
+        if (!p || !p.state || (p.to && p.to !== to)) return ""
+        var what = p.amount ? p.amount + " " + (p.coin === "USDT-BSC" ? "USDT" : p.coin) : ""
+        switch (p.state) {
+        case "requesting": return qsTr("Asking Monzero Wallet…")
+        case "waiting": return qsTr("Confirm the payment of %1 in the Monzero Wallet window (it asks for your PIN or wallet password).").arg(what)
+        case "sending": return qsTr("Monzero Wallet is sending %1…").arg(what)
+        case "sent": return qsTr("Monzero Wallet sent %1. Transaction: %2. The trade continues once it arrives.").arg(what).arg(p.txid || "—")
+        case "declined": return p.error || qsTr("Cancelled in Monzero Wallet. Nothing was sent.")
+        default: return p.error || qsTr("The payment did not go through.")
+        }
     }
     function when(seconds) {
         var t = Number(seconds)
@@ -252,6 +283,42 @@ Rectangle {
                         readOnly: true; copyButton: true; fontSize: 13
                         text: fundingBox.account
                     }
+                    // From the Monzero Wallet app (Wallets area): the app shows the payment and asks its PIN
+                    RowLayout {
+                        objectName: "fundingFromApp"
+                        Layout.fillWidth: true
+                        visible: card.appAvailable
+                        spacing: 10
+                        readonly property string amount: card.exact(fundingBox.need.missingWei, card.coinDecimals)
+                        readonly property string state: (card.appPayment || {}).state || ""
+                        readonly property bool open: state === "requesting" || state === "waiting" || state === "sending"
+                        MonzeroComponents.StandardButton {
+                            objectName: "fundingFromAppButton"
+                            small: true
+                            visible: card.appCanPay && card.appWalletName !== ""
+                            enabled: !parent.open && parent.amount !== ""
+                            text: qsTr("Pay %1 %2 from Monzero Wallet").arg(parent.amount).arg(card.coin === "USDT-BSC" ? "USDT" : card.coin)
+                            onClicked: card.payFromApp(parent.amount, fundingBox.account)
+                        }
+                        MonzeroComponents.StandardButton {
+                            objectName: "fundingStartApp"
+                            small: true
+                            visible: !card.appCanPay
+                            text: qsTr("Pay from Monzero Wallet")
+                            onClicked: card.startApp()
+                        }
+                        MonzeroComponents.TextPlain { themeTransition: false; color: MonzeroComponents.Style.dimmedFontColor
+                            objectName: "fundingFromAppText"
+                            Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12
+                            text: {
+                                var line = card.appPaymentLine(card.appPayment, fundingBox.account)
+                                if (line !== "") return line
+                                if (!card.appCanPay) return qsTr("Starts Monzero Wallet (the Wallets area) so you can pay from your own %1 wallet there.").arg(fundingBox.network)
+                                if (card.appWalletName === "") return qsTr("Monzero Wallet has no %1 wallet yet: create or restore one in the Wallets area to pay from it.").arg(fundingBox.network)
+                                return qsTr("From your wallet \"%1\". You confirm it in the Monzero Wallet window.").arg(card.appWalletName)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -265,7 +332,8 @@ Rectangle {
                 objectName: "payoutButton"
                 small: true
                 enabled: card.t.busy !== true
-                text: qsTr("Send to your wallet (%1)").arg(card.externalWallet.slice(0, 6) + "…" + card.externalWallet.slice(-4))
+                text: card.payoutWalletName !== "" ? qsTr("Send to Monzero Wallet \"%1\"").arg(card.payoutWalletName)
+                      : qsTr("Send to your wallet (%1)").arg(card.externalWallet.slice(0, 6) + "…" + card.externalWallet.slice(-4))
                 onClicked: card.payoutRequested()
             }
             MonzeroComponents.TextPlain { themeTransition: false; color: MonzeroComponents.Style.dimmedFontColor

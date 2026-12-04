@@ -27,12 +27,30 @@
 
 namespace {
 // The only methods this client ever sends. None of them carries a password, seed or key.
+// "pay" only ASKS: the app shows the payment and asks the user's PIN/password itself.
 const QSet<QString> &allowedMethods()
 {
     static const QSet<QString> m{QStringLiteral("info"), QStringLiteral("wallets"), QStringLiteral("balance"),
                                  QStringLiteral("history"), QStringLiteral("receiveAddress"),
-                                 QStringLiteral("show"), QStringLiteral("events")};
+                                 QStringLiteral("show"), QStringLiteral("events"),
+                                 QStringLiteral("dexWallets"), QStringLiteral("pay"), QStringLiteral("payStatus")};
     return m;
+}
+const QSet<QString> &payCoins()
+{
+    static const QSet<QString> c{QStringLiteral("ETH"), QStringLiteral("BNB"), QStringLiteral("SOL"),
+                                 QStringLiteral("USDT"), QStringLiteral("USDT-BSC")};
+    return c;
+}
+QString payNetwork(const QString &coin)
+{
+    if (coin == QStringLiteral("USDT")) return QStringLiteral("SOL");
+    if (coin == QStringLiteral("USDT-BSC")) return QStringLiteral("BNB");
+    return coin;
+}
+bool payStateOpen(const QString &state)
+{
+    return state == QStringLiteral("requesting") || state == QStringLiteral("waiting") || state == QStringLiteral("sending");
 }
 const QSet<QString> &allowedScreens()
 {
@@ -135,6 +153,8 @@ OtherWalletsBridge::OtherWalletsBridge(const QString &binaryPath, const QString 
     m_eventDebounce.setSingleShot(true);
     m_eventDebounce.setInterval(300);
     connect(&m_eventDebounce, &QTimer::timeout, this, &OtherWalletsBridge::queryAll);
+    m_payTimer.setInterval(2000);
+    connect(&m_payTimer, &QTimer::timeout, this, &OtherWalletsBridge::pollPayment);
     if (!available())
         m_status = QStringLiteral("unavailable");
 }
@@ -275,6 +295,8 @@ void OtherWalletsBridge::clearData()
     m_history.clear();
     m_historyTotal = 0;
     m_receiveAddress.clear();
+    m_dexWallets.clear();
+    m_apiVersion = 0;
     emit changed();
 }
 
@@ -542,7 +564,13 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
 {
     const QString code = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
     if (code == QStringLiteral("unauthorized")) {
-        // The app was restarted and made a new token: read it again
+        // The app was restarted and made a new token: read it again. A pay it refused was never shown.
+        if (p.method == QStringLiteral("pay")) {
+            QVariantMap m = m_payment;
+            m[QStringLiteral("state")] = QStringLiteral("failed");
+            m[QStringLiteral("error")] = tr("Monzero Wallet was restarted, so the payment was not asked. Try again.");
+            setPayment(m);
+        }
         closeSockets();
         setStatus(QStringLiteral("connecting"));
         scheduleConnect();
@@ -565,9 +593,14 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
             return;
         }
         m_appVersion = r.value(QStringLiteral("version")).toString();
+        m_apiVersion = r.value(QStringLiteral("apiVersion")).toInt();
         m_reachedApp = true;
         openEvents();
         sendRequest(QStringLiteral("wallets"));
+        if (m_apiVersion >= 2)
+            sendRequest(QStringLiteral("dexWallets"));
+        if (payStateOpen(m_payment.value(QStringLiteral("state")).toString()))
+            pollPayment();
         if (r.value(QStringLiteral("locked")).toBool()) {
             m_currentWallet.clear();
             m_balance.clear();
@@ -590,6 +623,41 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
         setStatus(QStringLiteral("ready"));
         emit changed();
         queryWalletData();
+        return;
+    }
+    if (p.method == QStringLiteral("pay") || p.method == QStringLiteral("payStatus")) {
+        const QString message = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+        if (p.method == QStringLiteral("payStatus") && code == QStringLiteral("not_found")) {
+            QVariantMap m = m_payment;
+            m[QStringLiteral("state")] = QStringLiteral("unknown");
+            m[QStringLiteral("error")] = tr("Monzero Wallet no longer knows this payment (it was restarted). Check its history before paying again.");
+            setPayment(m);
+        } else if (code == QStringLiteral("starting")) {
+            // pay is refused while the app loads: nothing was asked yet
+            QVariantMap m = m_payment;
+            m[QStringLiteral("state")] = QStringLiteral("failed");
+            m[QStringLiteral("error")] = tr("Monzero Wallet is still starting. Try again in a moment.");
+            setPayment(m);
+        } else if (!code.isEmpty()) {
+            if (p.method == QStringLiteral("pay")) {
+                QVariantMap m = m_payment;
+                m[QStringLiteral("state")] = QStringLiteral("failed");
+                m[QStringLiteral("error")] = code == QStringLiteral("busy")
+                        ? tr("Monzero Wallet is already showing another payment. Answer it there first.")
+                        : code == QStringLiteral("not_found")
+                        ? tr("Monzero Wallet has no %1 wallet. Create or restore one in the Wallets area first.").arg(payNetwork(m.value(QStringLiteral("coin")).toString()))
+                        : tr("Monzero Wallet refused the payment: %1").arg(message.isEmpty() ? code : message);
+                setPayment(m);
+            } else {
+                qWarning() << "other wallets: payStatus failed:" << code;
+            }
+        } else {
+            QVariantMap m = reply.value(QStringLiteral("result")).toObject().toVariantMap();
+            // a reply for an older payment never replaces a newer one
+            const QString id = m_payment.value(QStringLiteral("payId")).toString();
+            if (p.method == QStringLiteral("pay") || id.isEmpty() || id == m.value(QStringLiteral("payId")).toString())
+                setPayment(m);
+        }
         return;
     }
     if (code == QStringLiteral("locked")) {
@@ -622,8 +690,100 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
         m_historyTotal = h.value(QStringLiteral("total")).toInt();
     } else if (p.method == QStringLiteral("receiveAddress")) {
         m_receiveAddress = result.toObject().value(QStringLiteral("address")).toString();
+    } else if (p.method == QStringLiteral("dexWallets")) {
+        m_dexWallets = result.toObject().value(QStringLiteral("wallets")).toArray().toVariantList();
     }
     emit changed();
+}
+
+bool OtherWalletsBridge::canPay() const
+{
+    return m_apiVersion >= 2 && (m_status == QStringLiteral("ready") || m_status == QStringLiteral("locked"))
+           && m_main && m_main->isConnected();
+}
+
+QVariantMap OtherWalletsBridge::dexWalletFor(const QString &coin) const
+{
+    const QString network = payNetwork(coin);
+    QVariantMap first;
+    for (const QVariant &v : m_dexWallets) {
+        const QVariantMap w = v.toMap();
+        if (w.value(QStringLiteral("network")).toString() != network)
+            continue;
+        if (w.value(QStringLiteral("preferred")).toBool())
+            return w;
+        if (first.isEmpty())
+            first = w;
+    }
+    return first;
+}
+
+bool OtherWalletsBridge::pay(const QString &coin, const QString &amount, const QString &to,
+                             const QString &wallet, const QString &purpose)
+{
+    QVariantMap m{{QStringLiteral("state"), QStringLiteral("requesting")}, {QStringLiteral("coin"), coin},
+                  {QStringLiteral("amount"), amount}, {QStringLiteral("to"), to}, {QStringLiteral("wallet"), wallet}};
+    auto refuse = [&](const QString &why) {
+        m[QStringLiteral("state")] = QStringLiteral("failed");
+        m[QStringLiteral("error")] = why;
+        setPayment(m);
+        return false;
+    };
+    // One at a time; the open one stays in `payment` (its outcome must not be lost)
+    if (payStateOpen(m_payment.value(QStringLiteral("state")).toString()))
+        return false;
+    if (!payCoins().contains(coin))
+        return refuse(tr("%1 cannot be paid from Monzero Wallet.").arg(coin));
+    static const QRegularExpression amountRe(QStringLiteral("^[0-9]{1,12}(\\.[0-9]{1,18})?$"));
+    if (!amountRe.match(amount).hasMatch() || !amount.contains(QRegularExpression(QStringLiteral("[1-9]"))))
+        return refuse(tr("Enter the amount to pay."));
+    static const QRegularExpression evmRe(QStringLiteral("^0x[0-9a-fA-F]{40}$"));
+    static const QRegularExpression solRe(QStringLiteral("^[1-9A-HJ-NP-Za-km-z]{32,44}$"));
+    if (!(payNetwork(coin) == QStringLiteral("SOL") ? solRe : evmRe).match(to).hasMatch())
+        return refuse(tr("The trading account address is not ready yet."));
+    if (!canPay())
+        return refuse(m_apiVersion > 0 && m_apiVersion < 2
+                      ? tr("This Monzero Wallet app is too old to pay into trading accounts. Update Monzero.")
+                      : tr("Monzero Wallet is not running. Open the Wallets area to start it."));
+    QJsonObject params{{QStringLiteral("coin"), coin}, {QStringLiteral("amount"), amount}, {QStringLiteral("to"), to}};
+    if (!wallet.isEmpty())
+        params.insert(QStringLiteral("wallet"), wallet);
+    if (!purpose.trimmed().isEmpty())
+        params.insert(QStringLiteral("purpose"), purpose.trimmed().left(160));
+    setPayment(m);
+    sendRequest(QStringLiteral("pay"), params);
+    allowAppForeground();
+    return true;
+}
+
+void OtherWalletsBridge::clearPayment()
+{
+    if (payStateOpen(m_payment.value(QStringLiteral("state")).toString()))
+        return;   // still open in the app: the outcome must not be lost
+    setPayment(QVariantMap());
+}
+
+void OtherWalletsBridge::setPayment(const QVariantMap &p)
+{
+    m_payment = p;
+    const QString state = p.value(QStringLiteral("state")).toString();
+    if (payStateOpen(state) && !p.value(QStringLiteral("payId")).toString().isEmpty()) {
+        if (!m_payTimer.isActive())
+            m_payTimer.start();
+    } else {
+        m_payTimer.stop();
+    }
+    emit changed();
+}
+
+void OtherWalletsBridge::pollPayment()
+{
+    const QString id = m_payment.value(QStringLiteral("payId")).toString();
+    if (id.isEmpty() || !payStateOpen(m_payment.value(QStringLiteral("state")).toString())) {
+        m_payTimer.stop();
+        return;
+    }
+    sendRequest(QStringLiteral("payStatus"), QJsonObject{{QStringLiteral("payId"), id}});
 }
 
 void OtherWalletsBridge::queryAll()
@@ -640,6 +800,13 @@ void OtherWalletsBridge::queryWalletData()
 
 void OtherWalletsBridge::onMainDisconnected()
 {
+    // A pay sent but not yet answered: the app may or may not show it
+    if (m_payment.value(QStringLiteral("state")).toString() == QStringLiteral("requesting")) {
+        QVariantMap m = m_payment;
+        m[QStringLiteral("state")] = QStringLiteral("unknown");
+        m[QStringLiteral("error")] = tr("The connection to Monzero Wallet was lost. If it shows a payment, answer it there; check its history before paying again.");
+        setPayment(m);
+    }
     closeSockets();
     if (m_shuttingDown)
         return;

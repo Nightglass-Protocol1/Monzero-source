@@ -333,6 +333,38 @@ ColumnLayout {
         }
         withdrawTo = m
     }
+    // ---- the Monzero Wallet app (Wallets area): pays into trade accounts, receives payouts and refunds
+    property var apps: typeof otherWallets !== "undefined" ? otherWallets : null   // tests set a stand-in
+    readonly property bool appAvailable: apps !== null && apps.available === true
+    readonly property bool appCanPay: apps !== null && apps.canPay === true
+    readonly property var appPayment: apps !== null ? (apps.payment || ({})) : ({})
+    // The app's wallet for a coin: {network, name, address} or {} (the property read keeps it current)
+    function appWalletFor(c) {
+        if (apps === null || !apps.dexWallets) return ({})
+        return apps.dexWalletFor(c) || ({})
+    }
+    // Where payouts, refunds and withdrawals go: the address the user typed, else the app's wallet
+    function payoutTo(c) { return withdrawTo[c] || appWalletFor(c).address || "" }
+    function payoutIsApp(c) { return !withdrawTo[c] && (appWalletFor(c).address || "") !== "" }
+    function startApp() { if (apps !== null) apps.activate() }
+    function payFromApp(c, amount, to) {
+        if (apps === null) return
+        var w = appWalletFor(c)
+        apps.pay(c, amount, to, w.name || "", qsTr("For a trade on the Monzero exchange: this pays into your own %1 trade account.").arg(c === "USDT-BSC" ? "USDT" : c))
+    }
+    // A finished trade whose payout goes to the app's wallet is paid out once, by itself
+    property var autoPaidOut: ({})
+    function autoPayout() {
+        if (!(trade.configured === true && tradeSnapshot.done === true && trade.busy !== true)) return
+        if (!payoutIsApp(tradeCoin) || (trade.payout && (trade.payout.tx || trade.payout.sent === false))) return
+        var o = tradeSnapshot.offer || {}
+        var key = String(o.id || o.offerId || trade.commitment || "")
+        if (key === "" || autoPaidOut[key]) return
+        var m = JSON.parse(JSON.stringify(autoPaidOut)); m[key] = true; autoPaidOut = m
+        ex.localError = ex.dex.payoutEvmTrade(payoutTo(tradeCoin)) ? "" : qsTr("The payout to Monzero Wallet could not start; press the button to try again.")
+    }
+    onTradeSnapshotChanged: autoPayout()
+    Connections { target: ex.apps; ignoreUnknownSignals: true; onChanged: ex.autoPayout() }
     function mainAddress() {
         return typeof appWindow !== "undefined" && appWindow.currentWallet ? appWindow.currentWallet.address(0, 0) : ""
     }
@@ -672,10 +704,17 @@ ColumnLayout {
         coin: ex.tradeCoin
         coinDecimals: ex.decimalsOf(ex.tradeCoin)
         errorText: ex.localError
-        externalWallet: ex.withdrawTo[ex.tradeCoin] || ""
+        externalWallet: ex.payoutTo(ex.tradeCoin)
+        payoutWalletName: ex.payoutIsApp(ex.tradeCoin) ? (ex.appWalletFor(ex.tradeCoin).name || "") : ""
+        appAvailable: ex.appAvailable
+        appCanPay: ex.appCanPay
+        appWalletName: ex.appWalletFor(ex.tradeCoin).name || ""
+        appPayment: ex.appPayment
+        onPayFromApp: ex.payFromApp(ex.tradeCoin, amount, to)
+        onStartApp: ex.startApp()
         onApprove: ex.localError = ex.dex.approveEvmTrade(commitment) ? "" : qsTr("Approval could not start.")
         onRefresh: ex.localError = ex.dex.refreshEvmTrade() ? "" : qsTr("Refresh could not start.")
-        onPayoutRequested: ex.localError = ex.dex.payoutEvmTrade(ex.withdrawTo[ex.tradeCoin] || "") ? "" : qsTr("The payout could not start.")
+        onPayoutRequested: ex.localError = ex.dex.payoutEvmTrade(ex.payoutTo(ex.tradeCoin)) ? "" : qsTr("The payout could not start.")
     }
     Text {
         objectName: "abandonTrade"
@@ -1213,18 +1252,67 @@ ColumnLayout {
                         }
                         M.LineEdit { Layout.fillWidth: true; readOnly: true; copyButton: true; fontSize: 12; text: ex.coinAccount }
                     }
+                    // Pay in from the Monzero Wallet app (Wallets area); the app asks for its PIN or wallet password
+                    Text {
+                        objectName: "fundsFromAppTitle"
+                        text: ex.appWalletFor(ex.coin).name ? qsTr("Pay in from Monzero Wallet \"%1\"").arg(ex.appWalletFor(ex.coin).name) : qsTr("Pay in from Monzero Wallet")
+                        font.pixelSize: 12; color: M.Style.dimmedFontColor
+                        visible: ex.coinAccount !== "" && ex.appAvailable
+                    }
+                    RowLayout {
+                        objectName: "fundsFromApp"
+                        Layout.fillWidth: true
+                        visible: ex.coinAccount !== "" && ex.appAvailable
+                        readonly property string state: ex.appPayment.state || ""
+                        readonly property bool open: state === "requesting" || state === "waiting" || state === "sending"
+                        M.LineEdit { id: appPayAmount; objectName: "fundsFromAppAmount"; Layout.fillWidth: true; fontSize: 13; inputPaddingTop: 6; inputPaddingBottom: 6
+                                     visible: ex.appCanPay && (ex.appWalletFor(ex.coin).name || "") !== ""
+                                     placeholderText: qsTr("%1 to pay in").arg(ex.coin === "USDT-BSC" ? "USDT" : ex.coin); placeholderFontSize: 13 }
+                        M.StandardButton {
+                            objectName: "fundsFromAppButton"
+                            small: true
+                            text: ex.appCanPay ? qsTr("Pay in") : qsTr("Start Monzero Wallet")
+                            visible: !ex.appCanPay || (ex.appWalletFor(ex.coin).name || "") !== ""
+                            enabled: !ex.appCanPay || (!parent.open && /^[0-9]{1,12}(\.[0-9]{1,18})?$/.test(appPayAmount.text.trim()) && Number(appPayAmount.text) > 0)
+                            onClicked: ex.appCanPay ? ex.payFromApp(ex.coin, appPayAmount.text.trim(), ex.coinAccount) : ex.startApp()
+                        }
+                    }
+                    Text {
+                        objectName: "fundsFromAppText"
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12
+                        visible: ex.coinAccount !== "" && ex.appAvailable && text !== ""
+                        readonly property var p: ex.appPayment
+                        color: p.to === ex.coinAccount && (p.state === "failed" || p.state === "unknown") ? "#E5677A" : M.Style.dimmedFontColor
+                        text: {
+                            if (p.state && p.to === ex.coinAccount) {
+                                var what = (p.amount || "") + " " + (p.coin === "USDT-BSC" ? "USDT" : (p.coin || ""))
+                                if (p.state === "requesting") return qsTr("Asking Monzero Wallet…")
+                                if (p.state === "waiting") return qsTr("Confirm the payment of %1 in the Monzero Wallet window (it asks for your PIN or wallet password).").arg(what)
+                                if (p.state === "sending") return qsTr("Monzero Wallet is sending %1…").arg(what)
+                                if (p.state === "sent") return qsTr("Monzero Wallet sent %1. Transaction: %2").arg(what).arg(p.txid || "—")
+                                return p.error || qsTr("The payment did not go through.")
+                            }
+                            if (!ex.appCanPay) return ex.apps && (ex.apps.status === "starting" || ex.apps.status === "connecting") ? qsTr("Starting Monzero Wallet…")
+                                                   : ex.apps && ex.apps.apiVersion > 0 && ex.apps.apiVersion < 2 ? qsTr("This Monzero Wallet app is too old to pay into trading accounts.")
+                                                   : qsTr("Pay from your own wallets in the Wallets area instead of copying the address.")
+                            if (!(ex.appWalletFor(ex.coin).name)) return qsTr("Monzero Wallet has no %1 wallet yet: create or restore one in the Wallets area.").arg(ex.networkName(ex.chainId) || ex.coin)
+                            return ex.coin === "USDT" ? qsTr("Network fees on Solana are paid in SOL: keep a little SOL in that wallet too.")
+                                 : ex.coin === "USDT-BSC" ? qsTr("Network fees on BNB Smart Chain are paid in BNB: keep a little BNB in that wallet too.") : ""
+                        }
+                    }
                     Text { text: qsTr("Withdraw to your own %1 wallet").arg(ex.coin); font.pixelSize: 12; color: M.Style.dimmedFontColor; visible: ex.coinAccount !== "" }
                     RowLayout {
                         Layout.fillWidth: true
                         visible: ex.coinAccount !== ""
                         M.LineEdit { id: withdrawAddress; Layout.fillWidth: true; fontSize: 13; inputPaddingTop: 6; inputPaddingBottom: 6
-                                     text: ex.withdrawTo[ex.coin] || ""; placeholderText: ex.onSolana(ex.coin) ? qsTr("Solana address") : qsTr("0x… address"); placeholderFontSize: 13 }
+                                     text: ex.payoutTo(ex.coin); placeholderText: ex.onSolana(ex.coin) ? qsTr("Solana address") : qsTr("0x… address"); placeholderFontSize: 13 }
                         M.StandardButton {
                             small: true; text: qsTr("Withdraw")
                             enabled: withdrawAddress.text.trim() !== "" && ex.market.busy !== true
                             onClicked: {
                                 var a = withdrawAddress.text.trim()
-                                ex.setWithdrawTo(ex.coin, a)
+                                // the app wallet's own address is the default, not a typed choice
+                                ex.setWithdrawTo(ex.coin, a === (ex.appWalletFor(ex.coin).address || "") ? "" : a)
                                 ex.withdrawError = ex.dex.returnEvmFunds(ex.chainId, a) ? "" : (ex.market.message || qsTr("The withdrawal could not start. If the wallet is busy, try again in a few seconds."))
                             }
                         }
@@ -1247,7 +1335,9 @@ ColumnLayout {
                     Text {
                         Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.dimmedFontColor
                         visible: ex.coinAccount !== ""
-                        text: qsTr("Sends what no open offer or running trade needs, less the network fee. This address is also where a finished trade pays out.")
+                        text: ex.payoutIsApp(ex.coin)
+                              ? qsTr("Sends what no open offer or running trade needs, less the network fee. Finished trades and refunds pay out to your Monzero Wallet \"%1\" by themselves.").arg(ex.appWalletFor(ex.coin).name || "")
+                              : qsTr("Sends what no open offer or running trade needs, less the network fee. This address is also where a finished trade pays out.")
                     }
                 }
             }

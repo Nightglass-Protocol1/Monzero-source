@@ -40,6 +40,10 @@ public:
     bool tcp = false;
     QTcpServer tcpServer;
     quint16 lastPort = 0;
+    int apiVersion = 1;
+    QString payError;                 // pay answers this error code instead of a request
+    QJsonObject payState{{"payId", "p1"}, {"state", "waiting"}};   // what pay/payStatus answer
+    bool payStatusKnown = true;
 
     explicit FakeApp(const QString &d, bool useTcp = false) : dir(d), tcp(useTcp) {}
 
@@ -121,7 +125,7 @@ private:
             if (m == "info") {
                 if (startingReplies > 0) { --startingReplies; reply(s, id, QJsonObject{{"state", "starting"}, {"version", QJsonValue()}, {"locked", true}, {"wallet", QJsonValue()}}); continue; }
                 if (startingErrors > 0) { --startingErrors; reply(s, id, {}, "starting"); continue; }
-                reply(s, id, QJsonObject{{"app", "Monzero Wallet"}, {"version", "0.1.0"}, {"apiVersion", 1}, {"state", "ready"},
+                reply(s, id, QJsonObject{{"app", "Monzero Wallet"}, {"version", "0.1.0"}, {"apiVersion", apiVersion}, {"state", "ready"},
                                          {"locked", locked}, {"wallet", locked ? QJsonValue() : QJsonValue(wallet)}});
             } else if (m == "wallets") {
                 reply(s, id, QJsonArray{QJsonObject{{"name", "desktoptest1"}, {"type", "monero"}, {"ticker", "XMR"}, {"isCurrent", !locked}},
@@ -138,6 +142,20 @@ private:
             } else if (m == "events") {
                 eventClients << s;
                 reply(s, id, QJsonObject{{"subscribed", true}});
+            } else if (m == "dexWallets" && apiVersion >= 2) {
+                reply(s, id, QJsonObject{{"wallets", QJsonArray{
+                    QJsonObject{{"network", "ETH"}, {"name", "eth1"}, {"address", "0x1111111111111111111111111111111111111111"}, {"preferred", true}, {"open", false}},
+                    QJsonObject{{"network", "SOL"}, {"name", "sol-a"}, {"address", "So1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"preferred", false}, {"open", false}},
+                    QJsonObject{{"network", "SOL"}, {"name", "sol-b"}, {"address", "So1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, {"preferred", true}, {"open", false}}}}});
+            } else if (m == "pay" && apiVersion >= 2) {
+                if (!payError.isEmpty()) { reply(s, id, {}, payError); continue; }
+                QJsonObject o = payState;
+                const QJsonObject pr = r.value("params").toObject();
+                for (const char *k : {"coin", "amount", "to"}) o.insert(k, pr.value(k));
+                reply(s, id, o);
+            } else if (m == "payStatus" && apiVersion >= 2) {
+                if (!payStatusKnown) { reply(s, id, {}, "not_found"); continue; }
+                reply(s, id, payState);
             } else if (m == "show") {
                 reply(s, id, QJsonObject{{"shown", true}, {"screen", r.value("params").toObject().value("screen")}, {"needsUnlock", false}});
             } else {
@@ -515,6 +533,129 @@ private slots:
         b.activate();
         QTRY_COMPARE(b.status(), QString("ready"));
         QCOMPARE(b.dataDir(), d);
+    }
+
+    // ---- pay (API v2) ----
+    OtherWalletsBridge *readyBridge(FakeApp &app, const QString &d, int api)
+    {
+        app.apiVersion = api;
+        app.writeToken();
+        if (!app.listen())
+            return nullptr;
+        auto *b = new OtherWalletsBridge(script("app-pay" + QString::number(n), "exec sleep 30"), d, this);
+        b->setTiming(50, 5000, 20);
+        b->activate();
+        return b;
+    }
+
+    void payNeedsApiV2()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 1);
+        QTRY_COMPARE(b->status(), QString("ready"));
+        QCOMPARE(b->apiVersion(), 1);
+        QVERIFY(!b->canPay());
+        QVERIFY(!app.methods.contains("dexWallets"));   // an old app is not asked
+        QVERIFY(!b->pay("ETH", "0.01", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        QCOMPARE(b->payment().value("state").toString(), QString("failed"));
+        QVERIFY(b->payment().value("error").toString().contains("too old"));
+        QVERIFY(!app.methods.contains("pay"));
+        delete b;
+    }
+
+    void payValidatesBeforeAsking()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 2);
+        QTRY_VERIFY(b->canPay());
+        QVERIFY(!b->pay("XMZ", "1", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));        // XMZ is the GUI's own
+        QVERIFY(!b->pay("ETH", "0", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));        // zero
+        QVERIFY(!b->pay("ETH", "1e-3", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));     // not plain decimal
+        QVERIFY(!b->pay("ETH", "0.01", "0xa55a"));                                         // short address
+        QVERIFY(!b->pay("SOL", "0.01", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));     // EVM address for SOL
+        QVERIFY(!b->pay("USDT", "5", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));       // USDT is on Solana
+        QVERIFY(!app.methods.contains("pay"));
+        delete b;
+    }
+
+    void payWalletsAndFlowToSent()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 2);
+        QTRY_VERIFY(b->canPay());
+        QTRY_COMPARE(b->dexWallets().size(), 3);
+        QCOMPARE(b->dexWalletFor("ETH").value("name").toString(), QString("eth1"));
+        QCOMPARE(b->dexWalletFor("USDT").value("name").toString(), QString("sol-b"));   // the preferred one
+        QVERIFY(b->dexWalletFor("BNB").isEmpty());
+        QVERIFY(b->dexWalletFor("USDT-BSC").isEmpty());
+
+        const QString to = "So1Trade9999999999999999999999999999999999";
+        QVERIFY(b->pay("USDT", "12.5", to, "sol-b", "To buy XMZ on the Monzero exchange"));
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("waiting"));
+        const QJsonObject sent = app.requests.last();
+        QCOMPARE(sent.value("method").toString(), QString("pay"));
+        const QJsonObject pr = sent.value("params").toObject();
+        QCOMPARE(pr.value("coin").toString(), QString("USDT"));
+        QCOMPARE(pr.value("amount").toString(), QString("12.5"));
+        QCOMPARE(pr.value("to").toString(), to);
+        QCOMPARE(pr.value("wallet").toString(), QString("sol-b"));
+        QCOMPARE(pr.value("purpose").toString(), QString("To buy XMZ on the Monzero exchange"));
+        // a second payment while one is open is refused without asking the app
+        const int pays = app.count("pay");
+        QVERIFY(!b->pay("ETH", "0.01", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        QCOMPARE(app.count("pay"), pays);
+        QCOMPARE(b->payment().value("payId").toString(), QString("p1"));   // the open one is kept
+        QCOMPARE(b->payment().value("coin").toString(), QString("USDT"));
+        app.payState = QJsonObject{{"payId", "p1"}, {"state", "sent"}, {"txid", "5abc"}, {"fee", "0.000005 SOL"}};
+        app.push("pay");
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("sent"));
+        QCOMPARE(b->payment().value("txid").toString(), QString("5abc"));
+        b->clearPayment();
+        QVERIFY(b->payment().isEmpty());
+        delete b;
+    }
+
+    void payPollsWithoutEvents()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 2);
+        QTRY_VERIFY(b->canPay());
+        QVERIFY(b->pay("ETH", "0.02", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("waiting"));
+        b->clearPayment();   // ignored while open
+        QCOMPARE(b->payment().value("state").toString(), QString("waiting"));
+        app.payState = QJsonObject{{"payId", "p1"}, {"state", "declined"}, {"error", "You cancelled the payment in Monzero Wallet."}};
+        QTRY_COMPARE_WITH_TIMEOUT(b->payment().value("state").toString(), QString("declined"), 8000);
+        QVERIFY(app.count("payStatus") >= 1);
+        delete b;
+    }
+
+    void payErrorsAreExplained()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 2);
+        QTRY_VERIFY(b->canPay());
+        app.payError = "busy";
+        QVERIFY(b->pay("ETH", "0.02", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("failed"));
+        QVERIFY(b->payment().value("error").toString().contains("another payment"));
+        app.payError = "not_found";
+        QVERIFY(b->pay("BNB", "0.02", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("failed"));
+        QVERIFY(b->payment().value("error").toString().contains("no BNB wallet"));
+        // the app restarted and forgot the payment
+        app.payError.clear();
+        app.payStatusKnown = false;
+        QVERIFY(b->pay("ETH", "0.02", "0xa55a57e26090fbcbaaa34d8e1ed74d8172547aa4"));
+        app.push("pay");
+        QTRY_COMPARE(b->payment().value("state").toString(), QString("unknown"));
+        QVERIFY(b->payment().value("error").toString().contains("history"));
+        delete b;
     }
 
     void exitCodeProblemText()

@@ -5,9 +5,11 @@
 // and its local IPC (API v1: JSON lines, token in <data>/ipc.token). Transport: the Unix socket
 // <data>/ipc.sock on Linux/macOS; loopback TCP 127.0.0.1:<port in <data>/ipc.port> on Windows.
 //
-// The GUI only reads: info, wallets, balance, history, receiveAddress, plus show (raise the app's
-// window / open one of its screens) and events. It never sends or receives passwords, seeds or keys;
-// the user unlocks wallets in the app's own window. Nothing here touches the XMZ wallet or the DEX.
+// The GUI reads: info, wallets, balance, history, receiveAddress, dexWallets, plus show (raise the
+// app's window / open one of its screens) and events. With API v2 it can also ask the app to "pay"
+// into the user's own DEX trading account: the app shows the payment in its own window and asks its
+// PIN (or the wallet's password) every time, so nothing leaves without the user. It never sends or
+// receives passwords, seeds or keys; the user unlocks wallets in the app's own window.
 //
 // The app is started only when the Wallets page asks for it (activate()), and stopped on GUI exit
 // only when this bridge started it.
@@ -71,6 +73,14 @@ class OtherWalletsBridge : public QObject
     Q_PROPERTY(QVariantList history READ history NOTIFY changed)
     Q_PROPERTY(int historyTotal READ historyTotal NOTIFY changed)
     Q_PROPERTY(QString receiveAddress READ receiveAddress NOTIFY changed)
+    Q_PROPERTY(int apiVersion READ apiVersion NOTIFY changed)
+    // The running app can pay into a trading account (API v2)
+    Q_PROPERTY(bool canPay READ canPay NOTIFY changed)
+    // [{network: ETH|BNB|SOL, name, address, preferred, open}] (API v2)
+    Q_PROPERTY(QVariantList dexWallets READ dexWallets NOTIFY changed)
+    // The last payment asked for: {payId, state, coin, amount, to, wallet, txid, fee, error};
+    // state requesting | waiting | sending | sent | declined | failed | unknown
+    Q_PROPERTY(QVariantMap payment READ payment NOTIFY changed)
 
 public:
     explicit OtherWalletsBridge(QObject *parent = nullptr);
@@ -99,6 +109,13 @@ public:
     QVariantList history() const { return m_history; }
     int historyTotal() const { return m_historyTotal; }
     QString receiveAddress() const { return m_receiveAddress; }
+    int apiVersion() const { return m_apiVersion; }
+    bool canPay() const;
+    QVariantList dexWallets() const { return m_dexWallets; }
+    QVariantMap payment() const { return m_payment; }
+    // The app's wallet for a network (ETH, BNB, SOL; USDT -> SOL, USDT-BSC -> BNB): the preferred
+    // one, else the first; {} when it has none
+    Q_INVOKABLE QVariantMap dexWalletFor(const QString &coin) const;
 
     // Page opened: connect to a running app (also one the user started), else start it hidden.
     Q_INVOKABLE void activate();
@@ -108,6 +125,13 @@ public:
     // Raise the app window and open a screen ("" = only raise; home wallets receive send history
     // settings). wallet = another wallet's name: the app shows its own unlock screen for it.
     Q_INVOKABLE void show(const QString &screen = QString(), const QString &wallet = QString());
+    // Ask the app to pay `amount` of coin (ETH BNB SOL USDT USDT-BSC) to `to`, the user's own trading
+    // account. The app shows it and asks its PIN/password; the outcome arrives in `payment`.
+    // false (and payment.state failed) when it cannot even be asked; false and nothing changed while
+    // an earlier payment is still open in the app.
+    Q_INVOKABLE bool pay(const QString &coin, const QString &amount, const QString &to,
+                         const QString &wallet = QString(), const QString &purpose = QString());
+    Q_INVOKABLE void clearPayment();
     // GUI exit: stop the app only if this bridge started it.
     Q_INVOKABLE void shutdown();
 
@@ -147,6 +171,8 @@ private:
     void onProcessError(QProcess::ProcessError err);
     void queryAll();
     void queryWalletData();
+    void setPayment(const QVariantMap &p);
+    void pollPayment();
     bool processRunning() const;
 
     QString m_binary;
@@ -160,6 +186,10 @@ private:
     QVariantList m_history;
     int m_historyTotal = 0;
     QString m_receiveAddress;
+    int m_apiVersion = 0;
+    QVariantList m_dexWallets;
+    QVariantMap m_payment;
+    QTimer m_payTimer;               // polls payStatus while the app waits for the user or sends
 
     QByteArray m_token;
     QPointer<QProcess> m_process;
