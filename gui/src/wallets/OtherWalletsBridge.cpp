@@ -20,6 +20,9 @@
 #include <QSet>
 
 #include <memory>
+#if defined(__GLIBC__)
+#include <gnu/libc-version.h>
+#endif
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -239,6 +242,32 @@ QString OtherWalletsBridge::exitCodeProblem(int exitCode)
     default:
         return QString();
     }
+}
+
+// The bundled Linux app is built against glibc 2.38 (Ubuntu 24.04, Debian 13)
+static constexpr int kAppGlibcMajor = 2, kAppGlibcMinor = 38;
+
+bool OtherWalletsBridge::glibcOlderThan(int major, int minor)
+{
+#if defined(__GLIBC__)
+    const QStringList v = QString::fromLatin1(gnu_get_libc_version()).split(QLatin1Char('.'));
+    const int ma = v.value(0).toInt(), mi = v.value(1).toInt();
+    return ma < major || (ma == major && mi < minor);
+#else
+    Q_UNUSED(major); Q_UNUSED(minor);
+    return false;
+#endif
+}
+
+bool OtherWalletsBridge::appCannotRun() const
+{
+    if (m_loaderFailed)
+        return true;
+#if defined(Q_OS_LINUX)
+    if (glibcOlderThan(kAppGlibcMajor, kAppGlibcMinor))
+        return true;
+#endif
+    return false;
 }
 
 bool OtherWalletsBridge::available() const
@@ -1008,6 +1037,7 @@ void OtherWalletsBridge::onProcessFinished(int exitCode, QProcess::ExitStatus st
     if (loader.isEmpty() && st == QProcess::NormalExit)
         loader = exitCodeProblem(exitCode);
     if (!loader.isEmpty()) {
+        m_loaderFailed = true;
         setStatus(QStringLiteral("error"), loader);
         return;
     }

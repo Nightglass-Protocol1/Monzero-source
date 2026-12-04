@@ -69,6 +69,10 @@ class OtherWalletsBridge : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
+    // The app is bundled but cannot run here: the system's glibc is older than the app needs, or a
+    // start failed in the loader (old glibc, missing GTK, no display). The Exchange then keeps the
+    // trade accounts instead of trading from the app's wallets.
+    Q_PROPERTY(bool appCannotRun READ appCannotRun NOTIFY changed)
     Q_PROPERTY(bool startedByGui READ startedByGui NOTIFY changed)
     Q_PROPERTY(QString appVersion READ appVersion NOTIFY changed)
     Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
@@ -146,6 +150,8 @@ public:
 
     // ---- API v3, native only (the DEX engine; never invokable from QML)
     bool canTradeFromWallets() const;
+    bool appCannotRun() const;
+    static bool glibcOlderThan(int major, int minor);
     QVariantMap tradeKeyRequest() const { return m_tradeKey; }
     // Ask the app for `wallet`'s (network ETH BNB SOL) key for the order `order` (shown in the app).
     // false when it cannot be asked (app not running/too old, another request open). The answer
@@ -214,6 +220,7 @@ private:
     int m_historyTotal = 0;
     QString m_receiveAddress;
     int m_apiVersion = 0;
+    bool m_loaderFailed = false;
     QVariantList m_dexWallets;
     QVariantMap m_payment;
     QTimer m_payTimer;               // polls payStatus while the app waits for the user or sends

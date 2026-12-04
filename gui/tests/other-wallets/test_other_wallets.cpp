@@ -394,6 +394,18 @@ private slots:
         QTRY_COMPARE(b.status(), QString("error"));
         QVERIFY2(b.message().contains("2.38"), qPrintable(b.message()));
         QVERIFY(!b.startedByGui());
+        // The Exchange then keeps the trade accounts
+        QVERIFY(b.appCannotRun());
+    }
+
+    void appCannotRunFollowsTheSystemGlibc()
+    {
+        QVERIFY(!OtherWalletsBridge::glibcOlderThan(1, 0));
+        QVERIFY(OtherWalletsBridge::glibcOlderThan(99, 0));
+        const QString d = newDataDir();
+        OtherWalletsBridge b(script("app-fine", "sleep 30"), d);
+        // This test machine runs a current glibc: the app can run until a start fails in the loader
+        QCOMPARE(b.appCannotRun(), OtherWalletsBridge::glibcOlderThan(2, 38));
     }
 
     void crashAtStartShowsExitCode()

@@ -365,7 +365,8 @@ ColumnLayout {
     // installed. Each order is confirmed in the app with its PIN; the trade locks from the chosen
     // wallet and pays (or refunds) straight back into it. Direct pairs still use the trade accounts.
     readonly property bool appCanTrade: apps !== null && apps.canTradeFromWallets === true
-    readonly property bool walletTrading: appAvailable && dex !== null && dex !== undefined && dex.tradeFromWallets === true
+    // Not where the bundled app cannot run (glibc older than 2.38, missing GTK): trade accounts as before
+    readonly property bool walletTrading: appAvailable && apps.appCannotRun !== true && dex !== null && dex !== undefined && dex.tradeFromWallets === true
     readonly property bool walletMode: walletTrading && !directMode
     function tradeNetwork(c) { return onSolana(c) ? "SOL" : (c === "BNB" || c === "USDT-BSC") ? "BNB" : "ETH" }
     function appWalletsOn(network) {

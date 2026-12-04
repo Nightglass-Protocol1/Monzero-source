@@ -81,6 +81,7 @@ Item {
         property bool canPay: true
         property int apiVersion: 2
         property bool canTradeFromWallets: true
+        property bool appCannotRun: false
         property string status: "ready"
         property string message: ""
         property var dexWallets: [ { network: "SOL", name: "sol-main", address: "So1Home1111111111111111111111111111111111", preferred: true },
@@ -772,6 +773,18 @@ Item {
             press("tradeFromStart")
             compare(appStub.activated, before + 1)
             appStub.apiVersion = 2; appStub.status = "ready"
+            fromWallets(false)
+        }
+        function test_where_the_app_cannot_run_the_exchange_keeps_the_trade_accounts() {
+            fromWallets(true)
+            verify(ex.walletTrading)
+            appStub.appCannotRun = true          // e.g. Ubuntu 22.04: glibc older than the app needs
+            verify(!ex.walletTrading)
+            verify(!ex.walletMode)
+            verify(!find(ex, "tradeFrom").visible)
+            compare(ex.blockedReason.indexOf("Monzero Wallet"), -1)
+            appStub.appCannotRun = false
+            verify(ex.walletTrading)
             fromWallets(false)
         }
         function test_the_exchange_attaches_to_the_app_by_itself_once_per_visit() {
