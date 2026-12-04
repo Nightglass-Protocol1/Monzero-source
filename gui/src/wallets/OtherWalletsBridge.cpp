@@ -33,7 +33,8 @@ const QSet<QString> &allowedMethods()
     static const QSet<QString> m{QStringLiteral("info"), QStringLiteral("wallets"), QStringLiteral("balance"),
                                  QStringLiteral("history"), QStringLiteral("receiveAddress"),
                                  QStringLiteral("show"), QStringLiteral("events"),
-                                 QStringLiteral("dexWallets"), QStringLiteral("pay"), QStringLiteral("payStatus")};
+                                 QStringLiteral("dexWallets"), QStringLiteral("pay"), QStringLiteral("payStatus"),
+                                 QStringLiteral("tradeKey"), QStringLiteral("tradeKeyStatus"), QStringLiteral("tradeHolds")};
     return m;
 }
 const QSet<QString> &payCoins()
@@ -47,6 +48,18 @@ QString payNetwork(const QString &coin)
     if (coin == QStringLiteral("USDT")) return QStringLiteral("SOL");
     if (coin == QStringLiteral("USDT-BSC")) return QStringLiteral("BNB");
     return coin;
+}
+bool tradeKeyOpen(const QString &state)
+{
+    return state == QStringLiteral("requesting") || state == QStringLiteral("waiting");
+}
+// Best effort: overwrite bytes that held a key before they are freed
+void wipeBytes(QByteArray &b)
+{
+    if (b.isEmpty()) return;
+    volatile char *p = b.data();
+    for (int i = 0; i < b.size(); ++i) p[i] = 0;
+    b.clear();
 }
 bool payStateOpen(const QString &state)
 {
@@ -155,6 +168,8 @@ OtherWalletsBridge::OtherWalletsBridge(const QString &binaryPath, const QString 
     connect(&m_eventDebounce, &QTimer::timeout, this, &OtherWalletsBridge::queryAll);
     m_payTimer.setInterval(2000);
     connect(&m_payTimer, &QTimer::timeout, this, &OtherWalletsBridge::pollPayment);
+    m_tradeKeyTimer.setInterval(1000);
+    connect(&m_tradeKeyTimer, &QTimer::timeout, this, &OtherWalletsBridge::pollTradeKey);
     if (!available())
         m_status = QStringLiteral("unavailable");
 }
@@ -537,6 +552,8 @@ void OtherWalletsBridge::onMainReadyRead()
             continue;
         const Pending p = m_pending.take(id);
         handleReply(p, o);
+        if (p.method == QStringLiteral("tradeKeyStatus"))
+            wipeBytes(line);   // it may have carried a key
     }
     if (m_main == s && m_mainBuf.size() > kMaxLine) {
         qWarning() << "other wallets: reply too long, reconnecting";
@@ -571,6 +588,8 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
             m[QStringLiteral("error")] = tr("Monzero Wallet was restarted, so the payment was not asked. Try again.");
             setPayment(m);
         }
+        if ((p.method == QStringLiteral("tradeKey") || p.method == QStringLiteral("tradeKeyStatus")) && tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString()))
+            finishTradeKey(QStringLiteral("failed"), tr("Monzero Wallet was restarted, so the order was not placed. Place it again."));
         closeSockets();
         setStatus(QStringLiteral("connecting"));
         scheduleConnect();
@@ -601,6 +620,11 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
             sendRequest(QStringLiteral("dexWallets"));
         if (payStateOpen(m_payment.value(QStringLiteral("state")).toString()))
             pollPayment();
+        if (m_apiVersion >= 3) {
+            sendTradeHolds();
+            if (tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString()))
+                pollTradeKey();
+        }
         if (r.value(QStringLiteral("locked")).toBool()) {
             m_currentWallet.clear();
             m_balance.clear();
@@ -623,6 +647,58 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
         setStatus(QStringLiteral("ready"));
         emit changed();
         queryWalletData();
+        return;
+    }
+    if (p.method == QStringLiteral("tradeHolds")) {
+        if (!code.isEmpty())
+            qWarning() << "other wallets: tradeHolds failed:" << code;
+        return;
+    }
+    if (p.method == QStringLiteral("tradeKey") || p.method == QStringLiteral("tradeKeyStatus")) {
+        const QString message = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+        if (!tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString()))
+            return;
+        if (!code.isEmpty()) {
+            if (p.method == QStringLiteral("tradeKeyStatus") && code != QStringLiteral("not_found"))
+                return;   // asked again on the next poll
+            finishTradeKey(QStringLiteral("failed"),
+                code == QStringLiteral("busy") ? tr("Monzero Wallet is already showing another order. Answer it there first.")
+                : code == QStringLiteral("starting") ? tr("Monzero Wallet is still starting. Place the order again in a moment.")
+                : code == QStringLiteral("not_found") && p.method == QStringLiteral("tradeKey")
+                    ? tr("Monzero Wallet has no such %1 wallet. Create or restore one in the Wallets area first.").arg(m_tradeKey.value(QStringLiteral("network")).toString())
+                : code == QStringLiteral("not_found") ? tr("Monzero Wallet no longer knows this order (it was restarted). Place it again.")
+                : tr("Monzero Wallet refused the order: %1").arg(message.isEmpty() ? code : message));
+            return;
+        }
+        const QJsonObject r = reply.value(QStringLiteral("result")).toObject();
+        const QString id = r.value(QStringLiteral("requestId")).toString();
+        if (p.method == QStringLiteral("tradeKey")) {
+            m_tradeKey[QStringLiteral("requestId")] = id;
+        } else if (id != m_tradeKey.value(QStringLiteral("requestId")).toString()) {
+            return;   // an older request
+        }
+        const QString state = r.value(QStringLiteral("state")).toString();
+        if (state == QStringLiteral("granted")) {
+            QByteArray key = r.value(QStringLiteral("key")).toString().toLatin1();
+            if (key.isEmpty()) {
+                finishTradeKey(QStringLiteral("failed"), tr("Monzero Wallet confirmed the order but gave no key. Place it again."));
+                return;
+            }
+            finishTradeKey(QStringLiteral("granted"), QString(), r.value(QStringLiteral("address")).toString(), key);
+            wipeBytes(key);
+        } else if (state == QStringLiteral("declined") || state == QStringLiteral("failed") || state == QStringLiteral("expired")
+                   || state == QStringLiteral("delivered")) {
+            // delivered without us seeing the key: someone else picked it up; treat as failed
+            finishTradeKey(state == QStringLiteral("declined") ? state : QStringLiteral("failed"),
+                           r.value(QStringLiteral("error")).toString().left(300).isEmpty() && state == QStringLiteral("delivered")
+                               ? tr("The order's key was picked up elsewhere, so nothing was placed. Place the order again.")
+                               : r.value(QStringLiteral("error")).toString().left(300));
+        } else {
+            m_tradeKey[QStringLiteral("state")] = QStringLiteral("waiting");
+            if (!m_tradeKeyTimer.isActive())
+                m_tradeKeyTimer.start();
+            emit changed();
+        }
         return;
     }
     if (p.method == QStringLiteral("pay") || p.method == QStringLiteral("payStatus")) {
@@ -694,6 +770,76 @@ void OtherWalletsBridge::handleReply(const Pending &p, const QJsonObject &reply)
         m_dexWallets = result.toObject().value(QStringLiteral("wallets")).toArray().toVariantList();
     }
     emit changed();
+}
+
+bool OtherWalletsBridge::canTradeFromWallets() const
+{
+    return m_apiVersion >= 3 && (m_status == QStringLiteral("ready") || m_status == QStringLiteral("locked"))
+           && m_main && m_main->isConnected();
+}
+
+bool OtherWalletsBridge::requestTradeKey(const QString &network, const QString &wallet, const QString &order)
+{
+    if (tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString()) || !canTradeFromWallets())
+        return false;
+    if (network != QStringLiteral("ETH") && network != QStringLiteral("BNB") && network != QStringLiteral("SOL"))
+        return false;
+    const QString text = order.trimmed().left(300);
+    if (text.isEmpty())
+        return false;
+    QJsonObject params{{QStringLiteral("network"), network}, {QStringLiteral("order"), text}};
+    if (!wallet.isEmpty())
+        params.insert(QStringLiteral("wallet"), wallet);
+    m_tradeKey = QVariantMap{{QStringLiteral("state"), QStringLiteral("requesting")}, {QStringLiteral("network"), network},
+                             {QStringLiteral("wallet"), wallet}};
+    sendRequest(QStringLiteral("tradeKey"), params);
+    allowAppForeground();
+    emit changed();
+    return true;
+}
+
+void OtherWalletsBridge::pollTradeKey()
+{
+    const QString id = m_tradeKey.value(QStringLiteral("requestId")).toString();
+    if (id.isEmpty() || !tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString())) {
+        m_tradeKeyTimer.stop();
+        return;
+    }
+    sendRequest(QStringLiteral("tradeKeyStatus"), QJsonObject{{QStringLiteral("requestId"), id}});
+}
+
+void OtherWalletsBridge::finishTradeKey(const QString &state, const QString &error, const QString &address, QByteArray key)
+{
+    m_tradeKeyTimer.stop();
+    m_tradeKey[QStringLiteral("state")] = state == QStringLiteral("granted") ? QStringLiteral("delivered") : state;
+    if (!error.isEmpty())
+        m_tradeKey[QStringLiteral("error")] = error;
+    const QString network = m_tradeKey.value(QStringLiteral("network")).toString();
+    if (m_tradeKeyHandler)
+        m_tradeKeyHandler(state, error, network, address, key);
+    wipeBytes(key);
+    emit changed();
+}
+
+void OtherWalletsBridge::setTradeHolds(const QVariantList &holds)
+{
+    m_holds = holds;
+    m_holdsSet = true;
+    sendTradeHolds();
+}
+
+void OtherWalletsBridge::sendTradeHolds()
+{
+    if (!m_holdsSet || m_apiVersion < 3 || !m_main || !m_main->isConnected())
+        return;
+    QJsonArray list;
+    for (const QVariant &v : m_holds) {
+        const QVariantMap h = v.toMap();
+        list.append(QJsonObject{{QStringLiteral("network"), h.value(QStringLiteral("network")).toString()},
+                                {QStringLiteral("address"), h.value(QStringLiteral("address")).toString()}});
+        if (list.size() >= 50) break;
+    }
+    sendRequest(QStringLiteral("tradeHolds"), QJsonObject{{QStringLiteral("holds"), list}});
 }
 
 bool OtherWalletsBridge::canPay() const
@@ -800,6 +946,8 @@ void OtherWalletsBridge::queryWalletData()
 
 void OtherWalletsBridge::onMainDisconnected()
 {
+    if (tradeKeyOpen(m_tradeKey.value(QStringLiteral("state")).toString()))
+        finishTradeKey(QStringLiteral("failed"), tr("The connection to Monzero Wallet was lost, so the order was not placed. If Monzero Wallet still shows it, cancel it there."));
     // A pay sent but not yet answered: the app may or may not show it
     if (m_payment.value(QStringLiteral("state")).toString() == QStringLiteral("requesting")) {
         QVariantMap m = m_payment;

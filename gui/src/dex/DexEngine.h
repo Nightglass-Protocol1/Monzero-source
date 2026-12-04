@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QSet>
+#include "DexWalletKeyRing.h"
 class DexExchangeFeed;
 
 enum class OfferState { Draft, Quoted, Matched, XmzLocked, ExternalLocked, Redeemable, Settled, Refunding, Refunded, Expired, Cancelled };
@@ -306,6 +307,38 @@ public:
     // maker's favour as the helper does; empty when the offer does not allow that amount
     static QString evmPartValue(const QVariantMap &listing,const QString &atoms);
     Q_INVOKABLE bool cancelEvmOffer(const QString &folder);
+
+    // ---- Trading straight from the user's own wallets (the Monzero Wallet app; DexWalletKeyRing)
+    // On: orders of the XMZ and XMR pairs against ETH, BNB, SOL and USDT trade from the wallet chosen
+    // for that network. Each order asks the app for that wallet's key; the user confirms the order
+    // there with the PIN or password. The key is kept for that order's trade only (sealed in its
+    // folder for restarts) and refunds or claims need no PIN. Direct pairs keep the trade accounts.
+    Q_PROPERTY(bool tradeFromWallets READ tradeFromWallets NOTIFY walletOrderChanged)
+    Q_INVOKABLE void setTradeFromWallets(bool on);
+    bool tradeFromWallets() const {return m_tradeFromWallets;}
+    // The wallet each network trades from: {"ETH": {name, address}, "BNB": …, "SOL": …}
+    Q_PROPERTY(QVariantMap tradeWallets READ tradeWallets NOTIFY walletOrderChanged)
+    QVariantMap tradeWallets() const {return m_tradeWallets;}
+    // name empty: none (orders on that network are refused with "create one first")
+    Q_INVOKABLE void setTradeWallet(const QString &network,const QString &name,const QString &address);
+    // The last order sent to Monzero Wallet for confirmation:
+    // {state: asking|placing|placed|declined|failed, text, network, wallet, error}; {} none
+    Q_PROPERTY(QVariantMap walletOrder READ walletOrder NOTIFY walletOrderChanged)
+    QVariantMap walletOrder() const {return m_walletOrderView;}
+    Q_INVOKABLE void clearWalletOrder();
+    // ETH, BNB or SOL: the wallet a chain's (or USDT market's) coin is traded from
+    static QString walletNetworkOf(qint64 chainId);
+    Q_INVOKABLE QString walletNetworkFor(int chainId) const {return walletNetworkOf(chainId);}
+    // Native only (main.cpp wires the Monzero Wallet bridge to these; never reachable from QML):
+    // ask the app for a wallet's key for one order (true: asked); the app's send holds
+    void setTradeKeyAsker(std::function<bool(const QString &network,const QString &wallet,const QString &order)> ask) {m_askTradeKey=std::move(ask);}
+    void setTradeHoldsSink(std::function<void(const QVariantList &holds)> sink) {m_holdsSink=std::move(sink);}
+    // The app's answer: state granted (keyHex set; it is wiped here) or declined/failed/expired (error)
+    void tradeKeyAnswered(const QString &state,const QString &error,const QString &network,const QString &address,QByteArray &keyHex);
+    // tests
+    DexWalletKeyRing *walletKeyRing() {return &m_walletKeys;}
+    void refreshWalletHolds();
+
     // Coin paid into the trade account that no trade or open offer needs goes back to the user's wallet
     Q_INVOKABLE bool returnEvmFunds(int chainId,const QString &address);
     // Monero (XMR) against ETH, BNB, SOL and USDT: the same offers and trades as the XMZ markets,
@@ -652,6 +685,7 @@ signals:
     void offerCancelled(const QString& id);
     void offerMatched(const QString& buyId, const QString& sellId);
     void errorOccurred(const QString& error);
+    void walletOrderChanged();
 
 private:
     QByteArray m_xmzTradingSpendKeyHex;   // the XMZ trading wallet's key, derived from the home wallet
@@ -690,6 +724,23 @@ private:
     bool m_autoApprove=true;
     QVariantMap m_ownWallets;
     QList<QPair<QString,QString>> m_takeQueue;   // {listing id, amount ("" = whole)} still to take
+    // Trading from the user's own wallets (see setTradeFromWallets)
+    DexWalletKeyRing m_walletKeys;
+    bool m_tradeFromWallets=false,m_walletKeysScanned=false,m_takingQueued=false;
+    QVariantMap m_tradeWallets,m_walletOrderView;
+    struct WalletOrder {bool active=false;QString network,wallet,address,text;std::function<int(DexWalletKeys &)> place;DexWalletKeys keys;int tries=0;};
+    WalletOrder m_walletOrder;
+    DexWalletKeys m_queueKeys;   // a swap of several offers: one confirmation for all its takes
+    std::function<bool(const QString &,const QString &,const QString &)> m_askTradeKey;
+    std::function<void(const QVariantList &)> m_holdsSink;
+    QTimer *m_holdTimer=nullptr;
+    bool walletMode(qint64 chainId) const {return m_tradeFromWallets && !walletNetworkOf(DexChains_helperChain(chainId)).isEmpty();}
+    static qint64 DexChains_helperChain(qint64 chainId);
+    // place: 1 placed, 0 failed (m_marketMessage says why), -1 busy (tried again shortly)
+    bool askWalletOrder(const QString &network,const QString &text,std::function<int(DexWalletKeys &)> place);
+    void placeWalletOrder();
+    void setWalletOrderState(const QString &state,const QString &error=QString());
+    QString walletOrderText(EvmMarketJob *job,bool weBuy,const QString &wei,const QString &atoms,const QString &tail) const;
     int m_takeTries=0;
     void takeNextQueued();
     QSet<QString> m_autoTried;

@@ -756,6 +756,16 @@ int main(int argc, char *argv[])
     DexEngine dexEngine;
     // The trading-wallet services end with the app, before the teardown (a crash there would orphan them)
     QObject::connect(&app,&QCoreApplication::aboutToQuit,&dexEngine,&DexEngine::shutdownWalletServices);
+    // Trading straight from the user's own ETH/BNB/SOL wallets: the engine asks Monzero Wallet for an
+    // order's key (the user confirms it there with the PIN), and the key comes back here natively,
+    // never through QML. The engine also tells the app which wallets hold a running trade.
+    dexEngine.setTradeKeyAsker([&otherWallets](const QString &network,const QString &wallet,const QString &order){
+        return otherWallets.requestTradeKey(network,wallet,order);});
+    dexEngine.setTradeHoldsSink([&otherWallets](const QVariantList &holds){otherWallets.setTradeHolds(holds);});
+    otherWallets.setTradeKeyHandler([&dexEngine](const QString &state,const QString &error,const QString &network,const QString &address,QByteArray &key){
+        dexEngine.tradeKeyAnswered(state,error,network,address,key);});
+    // dexEngine goes before otherWallets at exit: the bridge must not call into it then
+    QObject::connect(&app,&QCoreApplication::aboutToQuit,&otherWallets,[&otherWallets]{otherWallets.setTradeKeyHandler(nullptr);});
     {
         // New-trade limits. The ledger is local; the control key is pinned at build time.
         const QString dexData=QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("dex");

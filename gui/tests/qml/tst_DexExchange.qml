@@ -64,6 +64,14 @@ Item {
         function xmrOrderRefusal(chainId, coin, xmr) { return Number(coin) > capCoin ? "This order is above the per-trade limit." : "" }
         function payoutEvmTrade(to) { calls.push(["payout", to]); return true }
         function returnEvmFunds(chainId, to) { calls.push(["withdraw", chainId, to]); return true }
+        // Trading from the app's wallets (the tests switch tradeFromWallets on themselves)
+        property bool tradeFromWallets: false
+        property var askedFromWallets: null
+        property var tradeWallets: ({})
+        property var walletOrder: ({})
+        function setTradeFromWallets(on) { askedFromWallets = on }
+        function setTradeWallet(n, name, address) { var m = JSON.parse(JSON.stringify(tradeWallets)); m[n] = { name: name, address: address }; tradeWallets = m }
+        function clearWalletOrder() { walletOrder = ({}) }
     }
     // Stand-in for the Monzero Wallet app link (otherWallets, OtherWalletsBridge)
     QtObject {
@@ -72,6 +80,7 @@ Item {
         property bool available: true
         property bool canPay: true
         property int apiVersion: 2
+        property bool canTradeFromWallets: true
         property string status: "ready"
         property var dexWallets: [ { network: "SOL", name: "sol-main", address: "So1Home1111111111111111111111111111111111", preferred: true },
                                    { network: "ETH", name: "eth-main", address: "0x00000000000000000000000000000000000000e1", preferred: true } ]
@@ -692,6 +701,129 @@ Item {
             compare(engine.calls.filter(function (c) { return c[0] === "payout" }).length, 1)
             engine.evmTradeStatus = { configured: false }
             ex.apps = null
+        }
+        // ---- trading straight from the app's wallets
+        function fromWallets(on) {
+            ex.apps = on ? appStub : null
+            engine.tradeFromWallets = on
+            appStub.canTradeFromWallets = true
+            engine.walletOrder = ({}); engine.calls = []
+            ex.walletBalances = ({})
+        }
+        function test_wallet_mode_follows_the_app_and_trades_from_its_preferred_wallet() {
+            fromWallets(true)
+            compare(engine.askedFromWallets, true)
+            ex.pick("SOL")
+            verify(ex.walletMode)
+            verify(find(ex, "tradeFrom").visible)
+            compare(ex.tradeWallet.name, "sol-main")
+            compare(ex.coinAccount, "So1Home1111111111111111111111111111111111")
+            compare(engine.tradeWallets.SOL.address, "So1Home1111111111111111111111111111111111")
+            compare(engine.tradeWallets.ETH.name, "eth-main")
+            compare(engine.tradeWallets.BNB.name, "")
+            compare(ex.blockedReason, "")
+            // its own balance, not the trade account's
+            ex.walletBalances = { SOL: 1.5 }
+            compare(ex.coinBalance, 1.5)
+            verify(find(ex, "tradeFromBalance").text.indexOf("1.5 SOL") === 0, find(ex, "tradeFromBalance").text)
+            fromWallets(false)
+            verify(!ex.walletMode)
+            compare(ex.coinAccount, "11111111111111111111111111111112")
+        }
+        function test_another_wallet_can_be_chosen() {
+            fromWallets(true)
+            var keep = appStub.dexWallets
+            appStub.dexWallets = keep.concat([{ network: "SOL", name: "sol-savings", address: "So1Save1111111111111111111111111111111111", preferred: false }])
+            ex.pick("SOL")
+            compare(ex.tradeWallet.name, "sol-main")
+            press("tradeFrom_sol-savings")
+            compare(ex.tradeWallet.name, "sol-savings")
+            compare(engine.tradeWallets.SOL.address, "So1Save1111111111111111111111111111111111")
+            appStub.dexWallets = keep          // gone from the app: back to the preferred one
+            compare(ex.tradeWallet.name, "sol-main")
+            ex.tradeFromNames = ({})
+            fromWallets(false)
+        }
+        function test_without_a_wallet_on_the_network_orders_wait_for_one() {
+            fromWallets(true)
+            ex.pick("USDT-BSC")
+            compare(ex.tradeWallet.name, undefined)
+            compare(ex.blockedReason, "Create or restore a BNB Smart Chain wallet in the Wallets area first")
+            verify(find(ex, "tradeFromNote").text.indexOf("no BNB Smart Chain wallet yet") >= 0)
+            var f = find(ex, "exchangeForm")
+            f.type = "limit"; f.side = "buy"
+            find(ex, "limitPrice").text = "0.012"
+            find(ex, "orderAmount").text = "1000"
+            verify(!f.ready)
+            compare(engine.calls.length, 0)
+            ex.pick("SOL")
+            fromWallets(false)
+        }
+        function test_the_app_must_be_running_to_trade_from_it() {
+            fromWallets(true)
+            appStub.canTradeFromWallets = false
+            ex.pick("SOL")
+            compare(ex.blockedReason, "Update Monzero to trade from your wallets")   // the app answers, but API 2
+            appStub.apiVersion = 0                                                   // not running
+            compare(ex.blockedReason, "Start Monzero Wallet to trade from your wallets")
+            verify(find(ex, "tradeFromStart").visible)
+            var before = appStub.activated
+            press("tradeFromStart")
+            compare(appStub.activated, before + 1)
+            appStub.apiVersion = 2; appStub.status = "ready"
+            fromWallets(false)
+        }
+        function test_the_order_waiting_for_the_pin_is_shown_and_cleared() {
+            fromWallets(true)
+            ex.pick("SOL")
+            engine.walletOrder = { state: "asking", text: "Buy 1500 XMZ for 0.2 SOL\nYour offer", wallet: "sol-main" }
+            compare(find(ex, "tradeFromOrder").text, "Confirm \"Buy 1500 XMZ for 0.2 SOL\" in the Monzero Wallet window (it asks for your PIN or wallet password).")
+            verify(!find(ex, "tradeFromOrderClose").visible)
+            engine.walletOrder = { state: "declined", text: "Buy 1500 XMZ for 0.2 SOL", wallet: "sol-main", error: "Declined in Monzero Wallet." }
+            compare(find(ex, "tradeFromOrder").text, "Declined in Monzero Wallet.")
+            press("tradeFromOrderClose")
+            compare(JSON.stringify(engine.walletOrder), "{}")
+            fromWallets(false)
+        }
+        function test_funds_tab_shows_the_wallet_and_moves_old_trade_account_coins_to_it() {
+            fromWallets(true)
+            ex.pick("SOL")
+            ex.bottomTab = "funds"
+            verify(find(ex, "fundsWalletColumn").visible)
+            verify(!find(ex, "fundsAccountColumn").visible)
+            compare(find(ex, "tradeFromAddress").text, "So1Home1111111111111111111111111111111111")
+            var b = JSON.parse(JSON.stringify(ex.balances)); var oldSol = b.SOL; b.SOL = 0; ex.balances = b
+            verify(!find(ex, "fundsOldAccountMove").visible)
+            b.SOL = 0.4; ex.balances = b
+            verify(find(ex, "fundsOldAccount").text.indexOf("0.4 SOL") >= 0)
+            press("fundsOldAccountMove")
+            compare(JSON.stringify(engine.calls), JSON.stringify([["withdraw", ex.chainId, "So1Home1111111111111111111111111111111111"]]))
+            b.SOL = oldSol; ex.balances = b
+            ex.bottomTab = "orders"
+            fromWallets(false)
+        }
+        function test_a_trade_from_the_wallet_needs_no_funding_or_payout() {
+            fromWallets(true)
+            appStub.pays = []
+            engine.evmTradeStatus = { configured: true, coin: "SOL", account: "So1TradeAcct11111111111111111111111111111", startRefusal: "", busy: false,
+                                      fromWallet: true, wallet: { wallet: "sol-main", network: "SOL" },
+                                      awaitingFunding: { neededWei: "250000001", haveWei: "1", missingWei: "250000000" },
+                                      snapshot: { done: false, role: "owner", stage: "Start", offer: { id: "0xf1", chainId: 501000101, value: "250000001", xmzAmount: "1" } } }
+            wait(20)
+            verify(!find(ex, "fundingBox").visible)
+            verify(find(ex, "tradeNow").text.indexOf("in your wallet") >= 0, find(ex, "tradeNow").text)
+            verify(find(ex, "tradeFromWallet").text.indexOf("\"sol-main\"") >= 0)
+            // finished: nothing to pay out, by hand or by itself
+            engine.calls = []
+            engine.evmTradeStatus = { configured: true, coin: "SOL", account: "So1TradeAcct11111111111111111111111111111", busy: false,
+                                      fromWallet: true, wallet: { wallet: "sol-main", network: "SOL" },
+                                      snapshot: { done: true, role: "owner", stage: "Done", offer: { id: "0xf1", chainId: 501000101, value: "250000001", xmzAmount: "1" } } }
+            wait(20)
+            ex.autoPayout()
+            compare(engine.calls.filter(function (c) { return c[0] === "payout" }).length, 0)
+            verify(!find(ex, "payoutRow").visible)
+            engine.evmTradeStatus = { configured: false }
+            fromWallets(false)
         }
         function test_a_trade_waiting_for_funds_pays_the_exact_amount_from_the_app() {
             ex.apps = appStub; appStub.pays = []; appStub.payment = ({}); appStub.canPay = true

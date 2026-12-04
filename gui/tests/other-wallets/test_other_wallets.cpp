@@ -44,6 +44,10 @@ public:
     QString payError;                 // pay answers this error code instead of a request
     QJsonObject payState{{"payId", "p1"}, {"state", "waiting"}};   // what pay/payStatus answer
     bool payStatusKnown = true;
+    QString tradeKeyError;            // tradeKey answers this error code
+    QJsonObject tradeKeyState{{"requestId", "r1"}, {"state", "waiting"}, {"network", "ETH"}, {"wallet", "eth1"}};
+    int keyPickups = 0;               // tradeKeyStatus answers that carried the key
+    QJsonArray lastHolds;
 
     explicit FakeApp(const QString &d, bool useTcp = false) : dir(d), tcp(useTcp) {}
 
@@ -156,6 +160,17 @@ private:
             } else if (m == "payStatus" && apiVersion >= 2) {
                 if (!payStatusKnown) { reply(s, id, {}, "not_found"); continue; }
                 reply(s, id, payState);
+            } else if (m == "tradeKey" && apiVersion >= 3) {
+                if (!tradeKeyError.isEmpty()) { reply(s, id, {}, tradeKeyError); continue; }
+                reply(s, id, QJsonObject{{"requestId", "r1"}, {"state", "waiting"}, {"network", r.value("params").toObject().value("network")}});
+            } else if (m == "tradeKeyStatus" && apiVersion >= 3) {
+                QJsonObject o = tradeKeyState;
+                // the key comes once, then the request is "delivered"
+                if (o.value("state").toString() == "granted") { ++keyPickups; tradeKeyState["state"] = "delivered"; tradeKeyState.remove("key"); }
+                reply(s, id, o);
+            } else if (m == "tradeHolds" && apiVersion >= 3) {
+                lastHolds = r.value("params").toObject().value("holds").toArray();
+                reply(s, id, QJsonObject{{"holds", lastHolds.size()}, {"leaseSeconds", 1800}});
             } else if (m == "show") {
                 reply(s, id, QJsonObject{{"shown", true}, {"screen", r.value("params").toObject().value("screen")}, {"needsUnlock", false}});
             } else {
@@ -655,6 +670,72 @@ private slots:
         app.push("pay");
         QTRY_COMPARE(b->payment().value("state").toString(), QString("unknown"));
         QVERIFY(b->payment().value("error").toString().contains("history"));
+        delete b;
+    }
+
+    // API v3: an order's key is asked, waited for, and handed to the native handler once (never kept
+    // here); refusals and cancels arrive as states; holds go to the app, again after a reconnect
+    void tradeKeyGoesToTheHandlerOnce()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 3);
+        QTRY_VERIFY(b->canTradeFromWallets());
+        QStringList answers;
+        QByteArray gotKey;
+        b->setTradeKeyHandler([&](const QString &state, const QString &error, const QString &network, const QString &address, QByteArray &key) {
+            answers << state + "|" + network + "|" + address + "|" + error;
+            gotKey = key;
+            key.clear();
+        });
+        QVERIFY(!b->requestTradeKey("XMZ", "eth1", "Buy"));            // ETH BNB SOL only
+        QVERIFY(!b->requestTradeKey("ETH", "eth1", "   "));            // an order text is needed
+        QVERIFY(b->requestTradeKey("ETH", "eth1", "Buy 2,000 XMZ for 0.0015 ETH"));
+        QVERIFY(!b->requestTradeKey("ETH", "eth1", "another"));        // one at a time
+        QTRY_COMPARE(b->tradeKeyRequest().value("state").toString(), QString("waiting"));
+        const QJsonObject sent = app.requests.last();
+        QCOMPARE(sent.value("method").toString(), QString("tradeKey"));
+        QCOMPARE(sent.value("params").toObject().value("order").toString(), QString("Buy 2,000 XMZ for 0.0015 ETH"));
+        QCOMPARE(sent.value("params").toObject().value("wallet").toString(), QString("eth1"));
+        QVERIFY(answers.isEmpty());
+        const QString key(64, 'a');
+        app.tradeKeyState = QJsonObject{{"requestId", "r1"}, {"state", "granted"}, {"key", key}, {"address", "0x1111111111111111111111111111111111111111"}};
+        QTRY_COMPARE_WITH_TIMEOUT(answers.size(), 1, 8000);
+        QCOMPARE(answers.first(), QString("granted|ETH|0x1111111111111111111111111111111111111111|"));
+        QCOMPARE(QString::fromLatin1(gotKey), key);
+        QCOMPARE(app.keyPickups, 1);
+        // the bridge shows the request, never the key
+        QCOMPARE(b->tradeKeyRequest().value("state").toString(), QString("delivered"));
+        QVERIFY(!QJsonDocument(QJsonObject::fromVariantMap(b->tradeKeyRequest())).toJson().contains(key.toLatin1()));
+        QTest::qWait(1500);
+        QCOMPARE(answers.size(), 1);                                    // no more polling
+        // cancelled in the app
+        app.tradeKeyState = QJsonObject{{"requestId", "r1"}, {"state", "declined"}, {"error", "You cancelled the order in Monzero Wallet."}};
+        QVERIFY(b->requestTradeKey("SOL", "sol-b", "Sell 100 XMZ for 0.01 SOL"));
+        QTRY_COMPARE_WITH_TIMEOUT(answers.size(), 2, 8000);
+        QVERIFY(answers.last().startsWith("declined|SOL||You cancelled"));
+        // refused at once (another order showing)
+        app.tradeKeyError = "busy";
+        QVERIFY(b->requestTradeKey("ETH", "eth1", "Buy"));
+        QTRY_COMPARE(answers.size(), 3);
+        QVERIFY(answers.last().startsWith("failed|ETH||Monzero Wallet is already showing another order"));
+        // holds go to the app
+        b->setTradeHolds(QVariantList{QVariantMap{{"network", "ETH"}, {"address", "0x1111111111111111111111111111111111111111"}}});
+        QTRY_COMPARE(app.lastHolds.size(), 1);
+        delete b;
+    }
+
+    void tradeKeysNeedApiVersion3()
+    {
+        const QString d = newDataDir();
+        FakeApp app(d);
+        OtherWalletsBridge *b = readyBridge(app, d, 2);
+        QTRY_VERIFY(b->canPay());
+        QVERIFY(!b->canTradeFromWallets());
+        QVERIFY(!b->requestTradeKey("ETH", "eth1", "Buy"));
+        b->setTradeHolds(QVariantList{QVariantMap{{"network", "ETH"}, {"address", "0x1"}}});
+        QTest::qWait(300);
+        QCOMPARE(app.count("tradeHolds"), 0);
         delete b;
     }
 

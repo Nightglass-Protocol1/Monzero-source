@@ -2,6 +2,7 @@
 #include "DexTradeKeyStore.h"
 #include "DexWalletDerivedKeys.h"
 #include "DexChains.h"
+#include "DexSolana.h"
 #include "DexEngine.h"
 #include <sodium.h>
 #include "LightWalletSetup.h"
@@ -218,6 +219,13 @@ DexEngine::DexEngine(QObject *parent) : QObject(parent),
             source.solana=DexChains::solana(qint64(config.value("chainId").toDouble()));
             source.account=source.solana ? job->solAccount() : m_evmAccount;
             if (coin=="USDT") source.tokenAccount=job->solUsdtAccount();
+            // The user's own wallet chosen to trade this coin from (its USDT account derived here)
+            const auto chain=qint64(config.value("chainId").toDouble());
+            source.wallet=m_tradeWallets.value(walletNetworkOf(chain)).toMap().value("address").toString();
+            if (coin=="USDT" && !source.wallet.isEmpty()) {
+                const auto mint=config.value("localSolUsdtMint").toString();
+                source.walletTokenAccount=DexSolana::tokenAccount(source.wallet,mint.isEmpty() ? QStringLiteral("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB") : mint);
+            }
         } else {
             source.relays=defaultRelays();
         }
@@ -228,6 +236,11 @@ DexEngine::DexEngine(QObject *parent) : QObject(parent),
     connect(m_marketTicker,&QTimer::timeout,this,&DexEngine::stepEvmMarket);
     // Direct trades step on the same beat: every open offer, take and running trade, each time
     connect(m_marketTicker,&QTimer::timeout,this,[this]{if (m_direct && dexKeysReady()) m_direct->step();});
+    // Trades from the user's own wallets: tell Monzero Wallet which wallets hold a running trade
+    // (its sends wait), and drop the keys of folders that have ended
+    m_holdTimer=new QTimer(this);m_holdTimer->setInterval(60000);
+    connect(m_holdTimer,&QTimer::timeout,this,&DexEngine::refreshWalletHolds);
+    m_holdTimer->start();
     m_btcMarket=new BtcMarketJob(this);m_btcTicker=new QTimer(this);
     m_dexWallets=new DexWalletService(this);
     m_xmrWallets=new DexWalletService(this);
@@ -844,6 +857,7 @@ bool DexEngine::configureEvmTrade(const QString &config,const QString &seedFile)
     if (!seedOk) return false;
     auto *job=new EvmTradeJob(this);
     if (!m_evmSwapSeedHex.isEmpty()) job->setSwapKeys(m_evmSwapSeedHex,m_evmKeyHex);
+    job->setKeyRing(&m_walletKeys);
     if (!job->configure(config) || evmJobFor(job->tradeDir())) {job->deleteLater();return false;}
     m_evmJobs.append(job);
     connect(job,&EvmTradeJob::changed,this,[this,job]{evmJobChanged(job);});
@@ -892,6 +906,8 @@ void DexEngine::evmJobChanged(EvmTradeJob *job) {
             if (!mark.exists() && mark.open(QIODevice::WriteOnly)) {mark.write("finished\n");mark.close();}
             for (auto *m:allMarkets()) m->markFinished(dir);
             m_dexWallets->releaseTradeService(dir);m_xmrWallets->releaseTradeService(dir);
+            // A trade from the user's own wallet: its key is not needed any more, and sends may go
+            refreshWalletHolds();
             // Finished before this session saw it run (reopened after a restart): nothing to show
             if (!m_evmSeenRunning.contains(dir) && job!=m_evmTrade) {retireEvmJob(job);return;}
             QTimer::singleShot(0,this,&DexEngine::openWaitingEvmTrade);
@@ -1009,6 +1025,8 @@ bool DexEngine::approveEvmJob(EvmTradeJob *job,const QString &commitment) {
 bool DexEngine::payoutEvmTrade(const QString &address) {
     // A seed file (prototype) or this session's vault keys, as for every other trade step
     if ((m_evmSeedFile.isEmpty() && !dexKeysReady()) || m_evmTrade->status().value("busy").toBool()) return false;
+    // A trade from the user's own wallet paid straight into it: nothing to pay out
+    if (m_evmTrade->fromWallet()) {m_evmStartRefusal=tr("This trade ran from your own wallet: its coins are already there.");emit evmTradeChanged();return false;}
     // The payout sends what the trade account holds: not while another trade on that account
     // still needs its funds
     const auto mine=accountOf(m_evmTrade);
@@ -1080,6 +1098,7 @@ EvmMarketJob *DexEngine::evmMarketForCoin(const QString &coin) const {
 bool DexEngine::addEvmMarket(const QString &config) {
     auto *job=new EvmMarketJob(this);
     if (!job->configure(config)) {job->deleteLater();return false;}
+    job->setKeyRing(&m_walletKeys);
     const auto chain=int(job->config().value("chainId").toDouble());
     auto &markets=job->xmr() ? m_xmrMarkets : m_evmMarkets;
     if (markets.contains(chain)) {job->deleteLater();return false;}
@@ -1223,6 +1242,19 @@ bool DexEngine::postXmrOffer(int chainId,const QString &side,const QString &coin
     if (!refusal.isEmpty()) {m_marketMessage=refusal;emit evmMarketChanged();return false;}
     auto *job=m_xmrMarkets.value(chainId);
     if (!job) return false;
+    if (walletMode(chainId)) {
+        QPointer<EvmMarketJob> j(job);
+        const auto text=walletOrderText(job,side=="buy-xmz",wei,atoms,tr("Your offer, open for %n hour(s)","",lifetimeHours));
+        return askWalletOrder(walletNetworkOf(chainId),text,[this,j,chainId,side,wei,atoms,minAtoms,lifetimeHours,renew](DexWalletKeys &k){
+            if (!j) return 0;
+            if (j->status().value("busy").toBool()) return -1;
+            j->armWalletKeys(k);QByteArray seed=evmSeed();
+            const bool ok=j->post(seed,chainId,side,wei,atoms,minAtoms,qint64(lifetimeHours)*3600,renew);
+            j->disarmWalletKeys();
+            if (!ok && m_marketMessage.isEmpty()) m_marketMessage=tr("The offer could not be posted now.");
+            return ok ? 1 : 0;
+        });
+    }
     QByteArray seed=evmSeed();
     const bool started=job->post(seed,chainId,side,wei,atoms,minAtoms,qint64(lifetimeHours)*3600,renew);
     m_marketMessage=started ? QString() : tr("The offer could not be posted now.");
@@ -1509,6 +1541,19 @@ bool DexEngine::postEvmOffer(int chainId,const QString &side,const QString &coin
     if (!refusal.isEmpty()) {m_marketMessage=refusal;emit evmMarketChanged();return false;}
     auto *job=m_evmMarkets.value(chainId);
     if (!job) return false;
+    if (walletMode(chainId)) {
+        QPointer<EvmMarketJob> j(job);
+        const auto text=walletOrderText(job,side=="buy-xmz",wei,atoms,tr("Your offer, open for %n hour(s)","",lifetimeHours));
+        return askWalletOrder(walletNetworkOf(chainId),text,[this,j,chainId,side,wei,atoms,minAtoms,lifetimeHours,renew](DexWalletKeys &k){
+            if (!j) return 0;
+            if (j->status().value("busy").toBool()) return -1;
+            j->armWalletKeys(k);QByteArray seed=evmSeed();
+            const bool ok=j->post(seed,chainId,side,wei,atoms,minAtoms,qint64(lifetimeHours)*3600,renew);
+            j->disarmWalletKeys();
+            if (!ok && m_marketMessage.isEmpty()) m_marketMessage=tr("The offer could not be posted now.");
+            return ok ? 1 : 0;
+        });
+    }
     QByteArray seed=evmSeed();
     const bool started=job->post(seed,chainId,side,wei,atoms,minAtoms,qint64(lifetimeHours)*3600,renew);
     m_marketMessage=started ? QString() : tr("The offer could not be posted now.");
@@ -1551,6 +1596,31 @@ bool DexEngine::takeEvmOffer(const QString &listingId,const QString &xmzAmount) 
         const qint64 market=pairName.startsWith("USDT/") || pairName.startsWith("USDT-BSC/") ? DexChains::marketOf(chain,QStringLiteral("usdt")) : chain;
         const auto refusal=evmOfferRefusal(market,wei,job->xmr() ? QStringLiteral("0") : atoms.isEmpty() ? l.value("xmzAtoms").toString() : atoms);
         if (!refusal.isEmpty()) {m_marketMessage=refusal;emit evmMarketChanged();return false;}
+        if (walletMode(chain)) {
+            const auto network=walletNetworkOf(chain);
+            // One take of a swap of several offers: the swap was confirmed once for all of them
+            if (m_takingQueued) {
+                if (!m_queueKeys.valid() || m_queueKeys.network!=network) {m_marketMessage=tr("This offer is on another network than the swap you confirmed.");emit evmMarketChanged();return false;}
+                job->armWalletKeys(m_queueKeys);QByteArray seed=evmSeed();
+                const bool started=job->take(seed,listingId,atoms);
+                job->disarmWalletKeys();
+                m_marketMessage=started ? QString() : tr("The offer could not be taken now.");
+                emit evmMarketChanged();return started;
+            }
+            QPointer<EvmMarketJob> j(job);
+            // The maker sells XMZ (or XMR): we buy it
+            const auto text=walletOrderText(job,l.value("side")=="sell-xmz",wei,atoms.isEmpty() ? l.value("xmzAtoms").toString() : atoms,
+                tr("Taking an offer on the Monzero exchange"));
+            return askWalletOrder(network,text,[this,j,listingId,atoms](DexWalletKeys &k){
+                if (!j) return 0;
+                if (j->status().value("busy").toBool()) return -1;
+                j->armWalletKeys(k);QByteArray seed=evmSeed();
+                const bool ok=j->take(seed,listingId,atoms);
+                j->disarmWalletKeys();
+                if (!ok && m_marketMessage.isEmpty()) m_marketMessage=tr("The offer could not be taken now (it may be gone).");
+                return ok ? 1 : 0;
+            });
+        }
         QByteArray seed=evmSeed();
         const bool started=job->take(seed,listingId,atoms);
         m_marketMessage=started ? QString() : tr("The offer could not be taken now.");
@@ -1568,6 +1638,31 @@ bool DexEngine::takeEvmOffers(const QVariantList &takes) {
         list.append({listing,xmz});
     }
     if (list.isEmpty() || list.size()>20) return false;
+    // From the user's own wallet: one confirmation in Monzero Wallet for the whole swap
+    QString network;quint64 coinWei=0,privateAtoms=0;bool weBuy=false;EvmMarketJob *first=nullptr;
+    for (const auto &t:list) for (auto *job:allMarkets()) for (const auto &v:job->status().value("listings").toList()) {
+        const auto l=v.toMap();
+        if (l.value("id")!=t.first) continue;
+        const qint64 chain=qint64(l.value("chainId").toDouble());
+        if (!walletMode(chain)) continue;
+        const auto n=walletNetworkOf(chain);
+        if (!network.isEmpty() && n!=network) {m_marketMessage=tr("A swap runs on one network at a time.");emit evmMarketChanged();return false;}
+        network=n;if (!first) first=job;weBuy=l.value("side")=="sell-xmz";
+        const auto atoms=t.second.isEmpty() ? l.value("xmzAtoms").toString() : atomic(t.second,job->privatePlaces());
+        const auto wei=t.second.isEmpty() ? l.value("valueWei").toString() : evmPartValue(l,atoms);
+        coinWei+=wei.toULongLong();privateAtoms+=atoms.toULongLong();
+    }
+    if (!network.isEmpty() && m_takeQueue.isEmpty()) {
+        const auto text=walletOrderText(first,weBuy,QString::number(coinWei),QString::number(privateAtoms),
+            tr("A swap through %n offer(s) on the Monzero exchange (about these amounts)","",list.size()));
+        return askWalletOrder(network,text,[this,list](DexWalletKeys &k){
+            m_queueKeys.wipe();m_queueKeys=k;
+            m_takeQueue+=list;m_takeTries=0;
+            takeNextQueued();
+            return 1;
+        });
+    }
+    if (!network.isEmpty()) {m_marketMessage=tr("A swap is still being placed; start the next one when it has finished.");emit evmMarketChanged();return false;}
     const bool idle=m_takeQueue.isEmpty();
     m_takeQueue+=list;m_takeTries=0;
     if (idle) takeNextQueued();
@@ -1582,8 +1677,12 @@ void DexEngine::takeNextQueued() {
         if (job->status().value("busy").toBool() && ++m_takeTries<120) {QTimer::singleShot(1000,this,&DexEngine::takeNextQueued);return;}
     }
     // Taken, or refused (gone, limits): either way the swap goes on with the next offer
+    m_takingQueued=true;
     takeEvmOffer(next.first,next.second);
+    m_takingQueued=false;
     m_takeQueue.removeFirst();m_takeTries=0;
+    // The swap's wallet key was for its takes only
+    if (m_takeQueue.isEmpty()) m_queueKeys.wipe(),m_queueKeys=DexWalletKeys{};
     emit evmMarketChanged();
     if (!m_takeQueue.isEmpty()) QTimer::singleShot(1500,this,&DexEngine::takeNextQueued);
 }
@@ -1744,6 +1843,9 @@ void DexEngine::applyUnlockedTradeKeys(QByteArray seed,QByteArray key,const QStr
     if (m_direct) m_direct->setSwapKeys(seed,key);
     sodium_memzero(m_evmSwapSeedHex.data(),m_evmSwapSeedHex.size());sodium_memzero(m_evmKeyHex.data(),m_evmKeyHex.size());
     m_evmSwapSeedHex=seed;m_evmKeyHex=key;
+    // Wallet keys sealed in trade folders open with these keys (trades from the user's own wallets)
+    m_walletKeys.setSealSeed(seed);
+    QTimer::singleShot(0,this,&DexEngine::refreshWalletHolds);
     m_keysMessage.clear();
     if (!address.isEmpty()) {m_evmAccount=address;emit dexWalletChanged();emit evmMarketChanged();resumeEvmTrades();return;}
     // The store does not hold an address: ask the helper for the trade accounts (EVM + Solana). The
@@ -2096,6 +2198,8 @@ void DexEngine::evmOfferAgreed(EvmMarketJob *job,const QString &tradeDir) {
     // The taken offer is a saved trade now: give it its own swap-wallet service (the app's, when it
     // runs the wallets), then run it beside the others
     if (evmJobFor(tradeDir)) return;
+    // From the user's own wallet: its sends wait while the trade runs
+    if (m_walletKeys.isWalletFolder(tradeDir)) QTimer::singleShot(0,this,&DexEngine::refreshWalletHolds);
     int running=0;
     for (auto *j:m_evmJobs) if (!jobDone(j)) ++running;
     if (running>=MaxEvmTrades) {

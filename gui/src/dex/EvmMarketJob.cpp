@@ -171,6 +171,22 @@ void EvmMarketJob::scanFolders() {
     }
 }
 
+bool EvmMarketJob::keepArmedKeys(const QString &folder) {
+    if (!m_armed.valid()) return true;   // not armed: the trade account, as before
+    DexWalletKeys keys=std::move(m_armed);m_armed=DexWalletKeys{};
+    if (!m_ring || !QDir().mkpath(folder)) {keys.wipe();return false;}
+    QFile::setPermissions(folder,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);
+    const bool kept=m_ring->put(folder,keys);
+    keys.wipe();
+    if (!kept) QDir().rmdir(folder);
+    return kept;
+}
+
+QString EvmMarketJob::folderState(const QString &folder) const {
+    for (const auto &f:m_folders) if (f.path==folder) return f.state;
+    return {};
+}
+
 void EvmMarketJob::markFinished(const QString &folder) {
     for (auto &f:m_folders) if (f.path==folder && f.state=="agreed") {f.state="finished";emit changed();}
 }
@@ -199,7 +215,18 @@ QString EvmMarketJob::pairName() const {
     return xmr() ? pair.section('/',0,0)+"/XMR" : pair;
 }
 
-bool EvmMarketJob::tickConfig(QByteArray &walletSeed,QJsonObject *out) const {
+bool EvmMarketJob::tickConfig(QByteArray &walletSeed,QJsonObject *out,const QString &folder) const {
+    // A folder that trades from the user's own wallet runs with that wallet's keys and no others:
+    // never the trade account's (they would not match its offer or trade)
+    if (m_ring && !folder.isEmpty() && m_ring->isWalletFolder(folder)) {
+        walletSeed.fill('\0');walletSeed.clear();
+        const auto keys=m_ring->swapKeys(folder,m_swapSeedHex,m_evmKeyHex);
+        if (keys.isEmpty()) return false;
+        QJsonObject t{{"evmRpc",m_config.value("evmRpc")},{"swapKeys",keys},{"mainWallet",m_config.value("mainWallet")},{"swapWallet",m_config.value("swapWallet")}};
+        if (m_config.contains("evmLogChunk")) t.insert("evmLogChunk",m_config.value("evmLogChunk"));
+        if (m_config.contains("witnessDaemons")) t.insert("witnessDaemons",m_config.value("witnessDaemons"));
+        *out=t;return true;
+    }
     if (!m_swapSeedHex.isEmpty()) {
         walletSeed.fill('\0');walletSeed.clear();
         QJsonObject t{{"evmRpc",m_config.value("evmRpc")},{"swapKeys",QJsonObject{{"swapSeedHex",QString::fromLatin1(m_swapSeedHex)},
@@ -234,7 +261,7 @@ QJsonObject EvmMarketJob::tradeConfig(const QString &tradeDir) const {
 
 bool EvmMarketJob::requestAccounts(QByteArray &walletSeed) {
     if (m_busy || m_path.isEmpty()) {walletSeed.fill('\0');walletSeed.clear();return false;}
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
+    QJsonObject t;if (!tickConfig(walletSeed,&t,QString())) return false;
     auto r=base("accounts",QString());r.insert("tick",t);
     return run(r,QString());
 }
@@ -250,8 +277,9 @@ bool EvmMarketJob::refreshListings(const QString &pair) {
 bool EvmMarketJob::post(QByteArray &walletSeed,qint64 chainId,const QString &side,const QString &valueWei,const QString &xmzAtoms,const QString &minXmzAtoms,qint64 lifetimeSecs,bool renew) {
     if (m_busy || m_path.isEmpty() || chainId!=qint64(m_config.value("chainId").toDouble()) || (side!="sell-xmz" && side!="buy-xmz") || !Digits.match(valueWei).hasMatch()
         || !Digits.match(xmzAtoms).hasMatch() || lifetimeSecs<=0 || lifetimeSecs>31*86400 || (!minXmzAtoms.isEmpty() && !Digits.match(minXmzAtoms).hasMatch())) {walletSeed.fill('\0');walletSeed.clear();return false;}
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
     const auto folder=m_tradesDir+"/offer-"+QString::number(QRandomGenerator::system()->generate64(),16);
+    if (!keepArmedKeys(folder)) {walletSeed.fill('\0');walletSeed.clear();return false;}
+    QJsonObject t;if (!tickConfig(walletSeed,&t,folder)) return false;
     auto r=base("post",folder);r.insert("tick",t);
     // The helper trades the market on its chain; a token market names its pair
     QJsonObject offer{{"chainId",DexChains::helperChain(chainId)},{"side",side},{"valueWei",valueWei},{"xmzAtoms",xmzAtoms},{"lifetimeSecs",lifetimeSecs}};
@@ -277,8 +305,9 @@ bool EvmMarketJob::take(QByteArray &walletSeed,const QString &listingId,const QS
     const auto signedListing=m_signed.value(listingId);
     if (m_busy || m_path.isEmpty() || signedListing.isEmpty() || (!xmzAtoms.isEmpty() && !Digits.match(xmzAtoms).hasMatch())) {walletSeed.fill('\0');walletSeed.clear();return false;}
     for (const auto &f:m_folders) if (f.listingId==listingId) {walletSeed.fill('\0');walletSeed.clear();return false;}
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
     const auto folder=m_tradesDir+"/take-"+listingId.mid(2,16);
+    if (!keepArmedKeys(folder)) {walletSeed.fill('\0');walletSeed.clear();return false;}
+    QJsonObject t;if (!tickConfig(walletSeed,&t,folder)) return false;
     auto r=base("take",folder);r.insert("tick",t);r.insert("listing",signedListing);
     if (!xmzAtoms.isEmpty()) r.insert("xmzAtoms",xmzAtoms);
     return run(r,folder);
@@ -296,14 +325,14 @@ bool EvmMarketJob::cancel(QByteArray &walletSeed,const QString &folder) {
     }
     bool ours=false;for (const auto &f:m_folders) ours=ours || (f.path==folder && f.kind=="offer" && f.state=="open");
     if (m_busy || !ours) {walletSeed.fill('\0');walletSeed.clear();return false;}
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
+    QJsonObject t;if (!tickConfig(walletSeed,&t,folder)) return false;
     auto r=base("cancel",folder);r.insert("tick",t);
     return run(r,folder);
 }
 
 bool EvmMarketJob::withdraw(QByteArray &walletSeed,const QString &address) {
     if (m_busy || m_path.isEmpty() || !DexChains::address(qint64(m_config.value("chainId").toDouble()),address)) {walletSeed.fill('\0');walletSeed.clear();return false;}
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
+    QJsonObject t;if (!tickConfig(walletSeed,&t,QString())) return false;
     auto r=base("withdraw",QString());r.insert("tick",t);r.insert("payoutAddress",address);
     r.insert("chainId",double(DexChains::helperChain(qint64(m_config.value("chainId").toDouble()))));
     m_withdrawal.clear();
@@ -320,7 +349,7 @@ bool EvmMarketJob::step(QByteArray &walletSeed) {
     for (int i=0;i<m_folders.size();++i) if (m_folders[i].state=="open") open.append(i);
     if (m_busy || open.isEmpty()) {walletSeed.fill('\0');walletSeed.clear();return false;}
     const auto &f=m_folders[open[m_next++%open.size()]];
-    QJsonObject t;if (!tickConfig(walletSeed,&t)) return false;
+    QJsonObject t;if (!tickConfig(walletSeed,&t,f.path)) return false;
     auto r=base(f.kind=="offer" ? "serve" : "take",f.path);r.insert("tick",t);
     return run(r,f.path);
 }
@@ -357,6 +386,12 @@ void EvmMarketJob::finish(bool success) {
     if (!parsed || !r.value("ok").toBool()) {
         m_state=parsed ? "refused" : "failed";
         m_error=parsed ? r.value("error").toString().left(300) : QStringLiteral("no valid answer from the helper");
+        // A first post or take that made nothing: its wallet key is not needed (nothing can lock)
+        if (m_ring && (m_command=="post" || m_command=="take") && !m_folder.isEmpty()
+                && !QFile::exists(m_folder+"/listing.json") && !QFile::exists(m_folder+"/take.json") && !QFile::exists(m_folder+"/journal.json")) {
+            m_ring->forget(m_folder);
+            QDir().rmdir(m_folder);   // only if empty
+        }
         emit changed();return;
     }
     m_state="ok";
@@ -398,6 +433,13 @@ void EvmMarketJob::finish(bool success) {
         // A kept-open offer was posted again: serve the new folder from now on
         const auto renewed=r.value("renewed").toObject().value("folder").toString();
         if (!renewed.isEmpty()) scanFolders();
+        // Our offer's rest, or the offer posted again, trades from the same wallet
+        if (m_ring && m_ring->isWalletFolder(m_folder)) {
+            for (const auto &next:{rest,renewed}) {
+                const auto clean=QDir::cleanPath(next);
+                if (!next.isEmpty() && clean==next && clean.startsWith(m_tradesDir+"/")) m_ring->inherit(m_folder,clean);
+            }
+        }
         const bool done=r.value("taken").toBool() || r.value("agreed").toBool();
         for (auto &f:m_folders) if (f.path==m_folder) {
             if (done) f.state="agreed";
@@ -429,6 +471,11 @@ QVariantMap EvmMarketJob::status() const {
         folders.append(QVariantMap{{"folder",f.path},{"kind",f.kind},{"state",f.state},{"detail",f.detail},{"id",f.listingId},{"renew",f.renew},
             {"pair",l.value("pair")},{"side",l.value("side")},{"coin",weiToCoin(wei,places)},{"xmz",units(l.value("xmz").toString(),privatePlaces())},
             {"price",priceText(wei,l.value("xmz").toString(),places,privatePlaces())},{"expiresAt",l.value("expiresAt").toDouble()}});
+        // From the user's own wallet: My orders names it (no secret)
+        if (m_ring && m_ring->isWalletFolder(f.path)) {
+            auto row=folders.last().toMap();row.insert("fromWallet",true);row.insert("wallet",m_ring->info(f.path));
+            folders.last()=row;
+        }
     }
     return {{"configured",!m_path.isEmpty()},{"busy",m_busy},{"state",m_state},{"error",m_error},{"command",m_command},
         {"listings",m_listings},{"mine",folders},{"withdrawal",m_withdrawal},{"relays",m_config.value("relays").toArray().toVariantList()},

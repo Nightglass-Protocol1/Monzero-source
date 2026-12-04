@@ -9,7 +9,12 @@
 // app's window / open one of its screens) and events. With API v2 it can also ask the app to "pay"
 // into the user's own DEX trading account: the app shows the payment in its own window and asks its
 // PIN (or the wallet's password) every time, so nothing leaves without the user. It never sends or
-// receives passwords, seeds or keys; the user unlocks wallets in the app's own window.
+// receives passwords or seeds; the user unlocks wallets in the app's own window.
+//
+// API v3: "tradeKey" asks the app for ONE wallet's key for ONE order Monzero places (trading straight
+// from the user's own wallet). The app shows the order and asks its PIN/password every time; the
+// key, picked up once, goes to the DEX engine natively (setTradeKeyHandler), never to QML.
+// "tradeHolds" tells the app which wallets have a running trade (their sends wait).
 //
 // The app is started only when the Wallets page asks for it (activate()), and stopped on GUI exit
 // only when this bridge started it.
@@ -27,6 +32,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 class QLocalSocket;
 class QTcpSocket;
@@ -81,6 +87,11 @@ class OtherWalletsBridge : public QObject
     // The last payment asked for: {payId, state, coin, amount, to, wallet, txid, fee, error};
     // state requesting | waiting | sending | sent | declined | failed | unknown
     Q_PROPERTY(QVariantMap payment READ payment NOTIFY changed)
+    // The running app can hand over a wallet's key for an order the user confirms there (API v3)
+    Q_PROPERTY(bool canTradeFromWallets READ canTradeFromWallets NOTIFY changed)
+    // The last order key asked for, without any key: {requestId, state, network, wallet, error};
+    // state requesting | waiting | granted | delivered | declined | failed | expired
+    Q_PROPERTY(QVariantMap tradeKeyRequest READ tradeKeyRequest NOTIFY changed)
 
 public:
     explicit OtherWalletsBridge(QObject *parent = nullptr);
@@ -132,6 +143,19 @@ public:
     Q_INVOKABLE bool pay(const QString &coin, const QString &amount, const QString &to,
                          const QString &wallet = QString(), const QString &purpose = QString());
     Q_INVOKABLE void clearPayment();
+
+    // ---- API v3, native only (the DEX engine; never invokable from QML)
+    bool canTradeFromWallets() const;
+    QVariantMap tradeKeyRequest() const { return m_tradeKey; }
+    // Ask the app for `wallet`'s (network ETH BNB SOL) key for the order `order` (shown in the app).
+    // false when it cannot be asked (app not running/too old, another request open). The answer
+    // goes to the handler: granted (keyHex; the handler takes it) or declined/failed/expired.
+    bool requestTradeKey(const QString &network, const QString &wallet, const QString &order);
+    using TradeKeyHandler = std::function<void(const QString &state, const QString &error, const QString &network,
+                                               const QString &address, QByteArray &keyHex)>;
+    void setTradeKeyHandler(TradeKeyHandler handler) { m_tradeKeyHandler = std::move(handler); }
+    // [{network, address}]: wallets with a running trade. Sent now and again after each reconnect.
+    void setTradeHolds(const QVariantList &holds);
     // GUI exit: stop the app only if this bridge started it.
     Q_INVOKABLE void shutdown();
 
@@ -173,6 +197,9 @@ private:
     void queryWalletData();
     void setPayment(const QVariantMap &p);
     void pollPayment();
+    void pollTradeKey();
+    void finishTradeKey(const QString &state, const QString &error, const QString &address = QString(), QByteArray key = QByteArray());
+    void sendTradeHolds();
     bool processRunning() const;
 
     QString m_binary;
@@ -190,6 +217,11 @@ private:
     QVariantList m_dexWallets;
     QVariantMap m_payment;
     QTimer m_payTimer;               // polls payStatus while the app waits for the user or sends
+    QVariantMap m_tradeKey;
+    QTimer m_tradeKeyTimer;          // polls tradeKeyStatus while the app waits for the user
+    TradeKeyHandler m_tradeKeyHandler;
+    QVariantList m_holds;
+    bool m_holdsSet = false;
 
     QByteArray m_token;
     QPointer<QProcess> m_process;

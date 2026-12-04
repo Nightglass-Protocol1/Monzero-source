@@ -182,7 +182,21 @@ Rectangle {
             Layout.fillWidth: true; wrapMode: Text.Wrap
             font.pixelSize: 16
             color: card.progress.refund ? MonzeroComponents.Style.warningColor : MonzeroComponents.Style.defaultFontColor
-            text: card.t.awaitingFunding && card.t.awaitingFunding.missingWei ? qsTr("Approved. Waiting for the %1 to arrive in this trade's account; then the app locks it.").arg(card.coin) : card.progress.now
+            text: card.t.awaitingFunding && card.t.awaitingFunding.missingWei
+                  ? (card.t.fromWallet === true ? qsTr("Approved. Waiting for enough %1 (and network fees) in your wallet; then the app locks it.").arg(card.coin)
+                                               : qsTr("Approved. Waiting for the %1 to arrive in this trade's account; then the app locks it.").arg(card.coin))
+                  : card.progress.now
+        }
+        // From the user's own wallet (Monzero Wallet app): it locks from there and pays back into it
+        MonzeroComponents.TextPlain { themeTransition: false;
+            objectName: "tradeFromWallet"
+            Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 13
+            color: MonzeroComponents.Style.dimmedFontColor
+            visible: card.t.fromWallet === true
+            readonly property var w: card.t.wallet || ({})
+            text: card.progress.finished === true
+                  ? qsTr("Done. Your Monzero Wallet \"%1\" holds the result: nothing to pay out.").arg(w.wallet || "")
+                  : qsTr("Runs from your Monzero Wallet \"%1\". Its refund or payment arrives there by itself; sends from that wallet wait until the trade has finished.").arg(w.wallet || "")
         }
         MonzeroComponents.TextPlain { themeTransition: false;
             objectName: "tradeRefundTime"
@@ -245,7 +259,8 @@ Rectangle {
                 : chainId === 501000101 ? qsTr("Solana") : chainId === 501000102 ? qsTr("Solana Devnet (test network)") : qsTr("chain %1").arg(chainId)
             readonly property bool solana: chainId >= 501000101 && chainId <= 501000103
             Layout.fillWidth: true
-            visible: missing !== "" && account !== "" && chainId > 0   // never a payment request for an unknown network
+            // never a payment request for an unknown network; a trade from the user's own wallet needs none
+            visible: missing !== "" && account !== "" && chainId > 0 && card.t.fromWallet !== true
             color: "transparent"; radius: 6
             border.color: MonzeroComponents.Style.warningColor
             implicitHeight: fundingRow.implicitHeight + 24
@@ -327,7 +342,7 @@ Rectangle {
         RowLayout {
             objectName: "payoutRow"
             Layout.fillWidth: true
-            visible: card.progress.finished === true && card.externalWallet !== ""
+            visible: card.progress.finished === true && card.externalWallet !== "" && card.t.fromWallet !== true
             MonzeroComponents.StandardButton {
                 objectName: "payoutButton"
                 small: true

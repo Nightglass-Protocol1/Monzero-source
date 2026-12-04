@@ -92,7 +92,9 @@ ColumnLayout {
     readonly property int chainId: Number(market.chainId) || 0
     readonly property var relays: (market.relays && market.relays.length) ? market.relays : ["https://relay1.monzero.org", "https://relay2.monzero.org"]
     readonly property string myAccount: wallet.tradeAccount || ""
-    readonly property string coinAccount: onSolana(coin) ? (wallet.solTradeAccount || "") : myAccount
+    // The trade account of this coin (before trading from the app's wallets: what is left there can be moved out)
+    readonly property string coinAccountOld: onSolana(coin) ? (wallet.solTradeAccount || "") : myAccount
+    readonly property string coinAccount: walletMode ? (tradeWallet.address || "") : coinAccountOld
     readonly property var tradeSnapshot: trade.snapshot || ({})
     readonly property bool tradeRunning: trade.configured === true && tradeSnapshot.done !== true
     readonly property string tradeCoin: {
@@ -129,12 +131,13 @@ ColumnLayout {
         return m
     }
 
-    readonly property var book: X.book(market.listings || [], coin, coinDecimals, myAccount, now, base)
+    readonly property var book: X.book(market.listings || [], coin, coinDecimals, walletMode && !onSolana(coin) && tradeWallet.address ? tradeWallet.address : myAccount, now, base)
     readonly property var stats: X.dayStats(candles[dataKey] || [], now)
     readonly property real coinUsd: usd[coin] || (coin === "USDT" || coin === "USDT-BSC" ? 1 : 0)
     readonly property real xmzBalance: wallet.state === "ready" && wallet.unlocked !== undefined ? Number(wallet.unlocked) : -1
     readonly property real xmrBalance: xmrWallet.state === "ready" && xmrWallet.unlocked !== undefined ? Number(xmrWallet.unlocked) : -1
-    readonly property real coinBalance: balances[coin] !== undefined ? balances[coin] : -1
+    readonly property real coinBalance: walletMode ? (walletBalances[coin] !== undefined ? walletBalances[coin] : -1)
+                                                   : balances[coin] !== undefined ? balances[coin] : -1
     readonly property var myOrders: {
         var out = []
         var sets = [[markets, "XMZ"], [xmrMarkets, "XMR"]]
@@ -173,6 +176,12 @@ ColumnLayout {
         if (!keysReady) return qsTr("Unlock trading first")
         if (wallet.state !== "ready") return qsTr("The trading wallet is starting…")
         if (market.configured !== true) return qsTr("This market is starting…")
+        if (walletMode) {
+            var n = tradeNetwork(coin), name = n === "SOL" ? qsTr("Solana") : n === "BNB" ? qsTr("BNB Smart Chain") : qsTr("Ethereum")
+            if (!appCanTrade) return apps && apps.apiVersion > 0 && apps.apiVersion < 3 ? qsTr("Update Monzero to trade from your wallets")
+                                                                                        : qsTr("Start Monzero Wallet to trade from your wallets")
+            if (!(tradeWallet.name)) return qsTr("Create or restore a %1 wallet in the Wallets area first").arg(name)
+        }
         return ""
     }
 
@@ -204,18 +213,19 @@ ColumnLayout {
     function decimalsOf(c) { return c === "USDT" ? 6 : c === "SOL" ? 9 : 18 }   // USDT on BNB Smart Chain has 18
     function syncFeed() {
         var d = feed.data
-        var cs = JSON.parse(JSON.stringify(candles)), ps = JSON.parse(JSON.stringify(prints)), bs = JSON.parse(JSON.stringify(balances))
+        var cs = JSON.parse(JSON.stringify(candles)), ps = JSON.parse(JSON.stringify(prints)), bs = JSON.parse(JSON.stringify(balances)), ws = JSON.parse(JSON.stringify(walletBalances))
         for (var i = 0; i < allCoins.length; ++i) {
             var c = allCoins[i]
             if (d["candles:" + c + ":3600"]) cs[c] = d["candles:" + c + ":3600"]
             if (d["prints:" + c]) ps[c] = X.trades(d["prints:" + c], decimalsOf(c))
             if (d["balance:" + c] !== undefined) bs[c] = Number(d["balance:" + c]) / Math.pow(10, decimalsOf(c))
+            if (d["walletBalance:" + c] !== undefined) ws[c] = Number(d["walletBalance:" + c]) / Math.pow(10, decimalsOf(c))
         }
         if (xmrPair) {
             if (d["candles:" + dataKey + ":3600"]) cs[dataKey] = d["candles:" + dataKey + ":3600"]
             if (d["prints:" + dataKey]) ps[dataKey] = X.trades(d["prints:" + dataKey], decimalsOf(coin), 12)
         }
-        candles = cs; prints = ps; balances = bs
+        candles = cs; prints = ps; balances = bs; walletBalances = ws
         if (d.usd) usd = d.usd
         if (d.usdHistory) usdHistory = d.usdHistory
         if (d.noir) noir = d.noir
@@ -278,11 +288,15 @@ ColumnLayout {
         })
     }
     function loadBalance(c) {
-        if (feed) { feed.balance(c); return }
+        if (walletMode) loadAccountBalance(c, tradeWalletFor(c).address || "", "walletBalances")
+        loadAccountBalance(c, onSolana(c) ? (wallet.solTradeAccount || "") : myAccount, "balances")
+    }
+    // into: "balances" (the trade account) or "walletBalances" (the wallet it trades from)
+    function loadAccountBalance(c, account, into) {
+        if (feed) { if (into === "walletBalances") feed.walletBalance(c); else feed.balance(c); return }
         var id = marketChain(c), rpc = rpcFor(id)
-        var account = onSolana(c) ? (wallet.solTradeAccount || "") : myAccount
         if (!rpc || !account) return
-        var store = function (value) { var m = JSON.parse(JSON.stringify(ex.balances)); m[c] = value; ex.balances = m }
+        var store = function (value) { var m = JSON.parse(JSON.stringify(ex[into])); m[c] = value; ex[into] = m }
         if (c === "USDT") {
             post(rpc, { jsonrpc: "2.0", id: 1, method: "getTokenAccountsByOwner", params: [account, { mint: usdtMint }, { encoding: "jsonParsed", commitment: "confirmed" }] }, function (d) {
                 var a = d && d.result && d.result.value
@@ -347,6 +361,60 @@ ColumnLayout {
     function payoutTo(c) { return withdrawTo[c] || appWalletFor(c).address || "" }
     function payoutIsApp(c) { return !withdrawTo[c] && (appWalletFor(c).address || "") !== "" }
     function startApp() { if (apps !== null) apps.activate() }
+    // ---- trading straight from the app's wallets (DexEngine.tradeFromWallets): on whenever the app is
+    // installed. Each order is confirmed in the app with its PIN; the trade locks from the chosen
+    // wallet and pays (or refunds) straight back into it. Direct pairs still use the trade accounts.
+    readonly property bool appCanTrade: apps !== null && apps.canTradeFromWallets === true
+    readonly property bool walletTrading: appAvailable && dex !== null && dex !== undefined && dex.tradeFromWallets === true
+    readonly property bool walletMode: walletTrading && !directMode
+    function tradeNetwork(c) { return onSolana(c) ? "SOL" : (c === "BNB" || c === "USDT-BSC") ? "BNB" : "ETH" }
+    function appWalletsOn(network) {
+        var all = apps !== null ? (apps.dexWallets || []) : [], out = []
+        for (var i = 0; i < all.length; ++i) if (all[i].network === network) out.push(all[i])
+        return out
+    }
+    property var tradeFromNames: {
+        var m = {}
+        try { m = JSON.parse(typeof persistentSettings !== "undefined" ? (persistentSettings.dexTradeFrom || "{}") : "{}") || {} } catch (e) { m = {} }
+        return m
+    }
+    // The wallet a coin trades from: the one chosen here, else the app's preferred one, else the first
+    function tradeWalletFor(c) {
+        var n = tradeNetwork(c), list = appWalletsOn(n), want = tradeFromNames[n] || "", i
+        for (i = 0; i < list.length; ++i) if (list[i].name === want) return list[i]
+        for (i = 0; i < list.length; ++i) if (list[i].preferred) return list[i]
+        return list.length ? list[0] : ({})
+    }
+    readonly property var tradeWallet: walletMode ? tradeWalletFor(coin) : ({})
+    function chooseTradeWallet(c, name) {
+        var m = JSON.parse(JSON.stringify(tradeFromNames))
+        m[tradeNetwork(c)] = name
+        if (typeof persistentSettings !== "undefined") persistentSettings.dexTradeFrom = JSON.stringify(m)
+        tradeFromNames = m
+        syncTradeWallets()
+    }
+    // The engine places orders from these (and reads their balances); names and addresses only
+    function syncTradeWallets() {
+        if (!dex || typeof dex.setTradeWallet !== "function") return
+        var nets = ["ETH", "BNB", "SOL"]
+        for (var i = 0; i < nets.length; ++i) {
+            var w = tradeWalletFor(nets[i] === "SOL" ? "SOL" : nets[i])
+            dex.setTradeWallet(nets[i], w.name || "", w.address || "")
+        }
+        if (walletMode) loadBalance(coin)
+    }
+    function syncTradeFromWallets() {
+        if (dex && typeof dex.setTradeFromWallets === "function") dex.setTradeFromWallets(appAvailable)
+        syncTradeWallets()
+    }
+    onAppAvailableChanged: syncTradeFromWallets()
+    Component.onCompleted: syncTradeFromWallets()
+    property var walletBalances: ({})      // coin -> balance of the wallet it trades from (coin)
+    // What a coin's trades pay from: the chosen wallet, or (direct pairs, no app) the trade account; -1 unknown
+    function balanceOf(c) {
+        var m = walletMode ? walletBalances : balances
+        return m[c] !== undefined ? m[c] : -1
+    }
     function payFromApp(c, amount, to) {
         if (apps === null) return
         var w = appWalletFor(c)
@@ -356,6 +424,7 @@ ColumnLayout {
     property var autoPaidOut: ({})
     function autoPayout() {
         if (!(trade.configured === true && tradeSnapshot.done === true && trade.busy !== true)) return
+        if (trade.fromWallet === true) return   // it paid straight into the wallet
         if (!payoutIsApp(tradeCoin) || (trade.payout && (trade.payout.tx || trade.payout.sent === false))) return
         var o = tradeSnapshot.offer || {}
         var key = String(o.id || o.offerId || trade.commitment || "")
@@ -364,7 +433,7 @@ ColumnLayout {
         ex.localError = ex.dex.payoutEvmTrade(payoutTo(tradeCoin)) ? "" : qsTr("The payout to Monzero Wallet could not start; press the button to try again.")
     }
     onTradeSnapshotChanged: autoPayout()
-    Connections { target: ex.apps; ignoreUnknownSignals: true; onChanged: ex.autoPayout() }
+    Connections { target: ex.apps; ignoreUnknownSignals: true; onChanged: { ex.autoPayout(); ex.syncTradeWallets() } }
     function mainAddress() {
         return typeof appWindow !== "undefined" && appWindow.currentWallet ? appWindow.currentWallet.address(0, 0) : ""
     }
@@ -722,6 +791,14 @@ ColumnLayout {
         text: qsTr("Changed your mind? Cancel this trade (nothing is locked yet)")
         font.pixelSize: 12; color: M.Style.dimmedFontColor; font.underline: true
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ex.localError = ex.dex.abandonEvmTrade() ? "" : qsTr("The trade could not be cancelled now.") }
+    }
+
+    // ---- the wallet this pair trades from (Monzero Wallet app), above the Swap screen and the exchange
+    M.DexTradeFrom {
+        objectName: "tradeFrom"
+        Layout.fillWidth: true; Layout.maximumWidth: ex.simple ? 760 : 100000
+        visible: ex.walletMode && !ex.pairMode
+        ex: ex
     }
 
     // ---- the simple Swap screen
@@ -1221,8 +1298,38 @@ ColumnLayout {
                         }
                     }
                 }
+                // Trading from the app's wallet: the wallet, and the old trade account's leftovers (if any)
                 ColumnLayout {
+                    objectName: "fundsWalletColumn"
                     Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 8
+                    visible: ex.walletMode
+                    Text { text: qsTr("%1 · your wallet on %2").arg(ex.coin === "USDT-BSC" ? "USDT" : ex.coin).arg(ex.networkName(ex.chainId) || ex.coin); font.pixelSize: 14; font.family: M.Style.fontMedium.name; color: M.Style.defaultFontColor }
+                    M.DexTradeFrom { objectName: "fundsTradeFrom"; Layout.fillWidth: true; ex: ex; full: true }
+                    Text {
+                        objectName: "fundsOldAccount"
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.dimmedFontColor
+                        visible: (ex.balances[ex.coin] || 0) > 0 && ex.coinAccountOld !== ""
+                        text: qsTr("Your old trade account still holds %1 %2. Trades no longer use it.").arg(X.plain(ex.balances[ex.coin] || 0, 8)).arg(ex.coin === "USDT-BSC" ? "USDT" : ex.coin)
+                    }
+                    M.StandardButton {
+                        objectName: "fundsOldAccountMove"
+                        visible: (ex.balances[ex.coin] || 0) > 0 && ex.coinAccountOld !== "" && (ex.tradeWallet.address || "") !== ""
+                        enabled: ex.market.busy !== true
+                        small: true; primary: false
+                        text: qsTr("Move it to \"%1\"").arg(ex.tradeWallet.name || "")
+                        onClicked: ex.withdrawError = ex.dex.returnEvmFunds(ex.chainId, ex.tradeWallet.address) ? "" : (ex.market.message || qsTr("It could not be moved now. If a trade from the old account is still running, try again when it has finished."))
+                    }
+                    Text {
+                        objectName: "fundsOldAccountResult"
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#E5677A"
+                        visible: ex.withdrawError !== ""
+                        text: ex.withdrawError
+                    }
+                }
+                ColumnLayout {
+                    objectName: "fundsAccountColumn"
+                    Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 8
+                    visible: !ex.walletMode
                     Text { text: qsTr("%1 · trade account on %2").arg(ex.coin).arg(ex.networkName(ex.chainId) || ex.coin); font.pixelSize: 14; font.family: M.Style.fontMedium.name; color: M.Style.defaultFontColor }
                     Text {
                         objectName: "fundsCoin"

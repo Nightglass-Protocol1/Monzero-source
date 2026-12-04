@@ -29,8 +29,8 @@ Rectangle {
     // What the trade account needs for a buy: the price (and, for USDT, the chain's coin for fees)
     readonly property real needCoin: plan.coin + (token ? 0 : plan.legs.length * reserve.amount)
     readonly property real needGas: token ? plan.legs.length * reserve.amount : 0
-    readonly property real haveCoin: ex.balances[coin] !== undefined ? ex.balances[coin] : -1
-    readonly property real haveGas: token ? (ex.balances[reserve.coin] !== undefined ? ex.balances[reserve.coin] : -1) : 0
+    readonly property real haveCoin: ex.balanceOf(coin)
+    readonly property real haveGas: token ? ex.balanceOf(reserve.coin) : 0
     readonly property real shortCoin: Math.max(0, needCoin - Math.max(0, haveCoin))
     readonly property real shortGas: Math.max(0, needGas - Math.max(0, haveGas))
     // What the trading wallet needs for a sell (XMZ, fees included)
@@ -56,7 +56,9 @@ Rectangle {
         }
         var takes = p.legs.map(function (l) { return { id: l.row.id, xmz: l.atoms === l.row.atoms ? "" : X.atomsText(l.atoms) } })
         if (!ex.dex.takeEvmOffers(takes)) { note = qsTr("The swap could not start now. Try again in a moment."); stage = "form"; return }
-        startedTrades = takes.length; stage = "started"; note = ""
+        startedTrades = takes.length; stage = "started"
+        // From the app's wallet: nothing starts until the swap is confirmed there
+        note = ex.walletMode ? qsTr("Confirm the swap in the Monzero Wallet window (it asks for your PIN or wallet password).") : ""
         ex.bottomTab = "orders"
     }
     function swap() {
@@ -202,13 +204,17 @@ Rectangle {
                 Text {
                     objectName: "swapDeposit"
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 15; color: M.Style.defaultFontColor
-                    text: qsTr("Send %1 %2 to your trade account:").arg(sw.coinText(sw.shortCoin > 0 ? sw.shortCoin : 0)).arg(sw.ex.label(sw.coin))
+                    text: (sw.ex.walletMode ? qsTr("Your wallet \"%3\" needs %1 %2 more:").arg(sw.coinText(sw.shortCoin > 0 ? sw.shortCoin : 0)).arg(sw.ex.label(sw.coin)).arg(sw.ex.tradeWallet.name || "")
+                                            : qsTr("Send %1 %2 to your trade account:").arg(sw.coinText(sw.shortCoin > 0 ? sw.shortCoin : 0)).arg(sw.ex.label(sw.coin)))
                         + (sw.shortGas > 0 ? " " + qsTr("and %1 %2 for network fees").arg(sw.coinText(sw.shortGas)).arg(sw.reserve.coin) : "")
                 }
                 M.LineEdit { Layout.fillWidth: true; readOnly: true; copyButton: true; fontSize: 13; text: sw.ex.coinAccount }
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: M.Style.dimmedFontColor
-                    text: qsTr("This address is yours: only this wallet can spend from it. Send from any wallet or exchange on the %1 network. The swap starts by itself as soon as the coins arrive.")
+                    text: sw.ex.walletMode
+                        ? qsTr("Your Monzero Wallet's own address. Top it up from any wallet or exchange on the %1 network; the swap goes ahead as soon as it has enough, and you confirm it in Monzero Wallet with your PIN.")
+                            .arg(sw.ex.networkName(sw.ex.marketChain(sw.coin)))
+                        : qsTr("This address is yours: only this wallet can spend from it. Send from any wallet or exchange on the %1 network. The swap starts by itself as soon as the coins arrive.")
                         .arg(sw.ex.networkName(sw.ex.marketChain(sw.coin)))
                 }
                 Text { text: qsTr("Waiting for your %1…").arg(sw.ex.label(sw.coin)); font.pixelSize: 13; color: M.Style.accent }

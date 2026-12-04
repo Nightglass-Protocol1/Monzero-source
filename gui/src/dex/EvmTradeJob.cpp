@@ -151,6 +151,12 @@ bool EvmTradeJob::sourceMatches() const {
     return !m_path.isEmpty() && LitecoinJournalProtocol::privateConfig(m_path)==m_source && BackendExecutable::matches(m_program,m_digest);
 }
 QVariantMap EvmTradeJob::status() const {
+    QVariantMap s=statusCore();
+    // From the user's own wallet: nothing to pay in or out; the screens say which wallet
+    if (fromWallet()) {s.insert("fromWallet",true);s.insert("wallet",m_ring->info(m_tradeDir));}
+    return s;
+}
+QVariantMap EvmTradeJob::statusCore() const {
     return {{"configured",!m_path.isEmpty()},{"busy",m_busy},{"state",m_state},{"error",m_error},{"tradeId",m_trade},
         {"commitment",m_commitment},{"awaitingApproval",m_awaitingApproval},{"snapshot",m_snapshot.toVariantMap()},
         {"approvalPending",!m_pendingApproval.isEmpty()},{"stepError",m_stepError},
@@ -181,6 +187,16 @@ bool EvmTradeJob::payout(QByteArray &walletSeed,const QString &address) {
     return run({{"schema",RequestSchema},{"command","payout"},{"tradeDir",m_tradeDir},{"tick",t},{"payoutAddress",address}});
 }
 bool EvmTradeJob::tickConfig(QByteArray &walletSeed,QJsonObject *out) const {
+    // A trade from the user's own wallet: that wallet's keys only (never the trade account's)
+    if (fromWallet()) {
+        walletSeed.fill('\0');walletSeed.clear();
+        const auto keys=m_ring->swapKeys(m_tradeDir,m_swapSeedHex,m_evmKeyHex);
+        if (keys.isEmpty()) return false;
+        QJsonObject t{{"evmRpc",m_config.value("evmRpc")},{"swapKeys",keys},{"mainWallet",m_config.value("mainWallet")},{"swapWallet",m_config.value("swapWallet")}};
+        if (m_config.contains("evmLogChunk")) t.insert("evmLogChunk",m_config.value("evmLogChunk"));
+        if (m_config.contains("witnessDaemons")) t.insert("witnessDaemons",m_config.value("witnessDaemons"));
+        *out=t;return true;
+    }
     if (!m_swapSeedHex.isEmpty()) {
         walletSeed.fill('\0');walletSeed.clear();
         QJsonObject t{{"evmRpc",m_config.value("evmRpc")},{"swapKeys",QJsonObject{{"swapSeedHex",QString::fromLatin1(m_swapSeedHex)},

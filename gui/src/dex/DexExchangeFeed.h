@@ -17,19 +17,23 @@ class QNetworkAccessManager;
 class DexExchangeFeed final : public QObject {
     Q_OBJECT
     // "candles:<coin>:<interval>" -> relay candles, "prints:<coin>" -> relay prints,
-    // "balance:<coin>" -> the trade account's balance in wei/lamports (decimal text), "usd" -> {coin: price},
+    // "balance:<coin>" -> the trade account's balance in wei/lamports (decimal text), "walletBalance:<coin>"
+    // -> the same for the wallet chosen to trade from, "usd" -> {coin: price},
     // "usdHistory" -> {coin: [[seconds, usd], …]} hourly, "noir" -> NoirTrade's XMZ/USDT market from monzero.org: {last, stale, trades: [[ms, price], …]}
     Q_PROPERTY(QVariantMap data READ data NOTIFY changed)
 public:
     // tokenAccount: the USDT (Solana) token account of `account`, read directly (public nodes refuse
     // the indexed lookups by owner)
-    struct Source {QStringList relays;QString rpc,account,tokenAccount;bool solana=false;};
+    // wallet/walletTokenAccount: the user's own wallet chosen to trade from (DexEngine::tradeWallets)
+    struct Source {QStringList relays;QString rpc,account,tokenAccount,wallet,walletTokenAccount;bool solana=false;};
     using SourceFor=std::function<Source(const QString &coin)>;
     DexExchangeFeed(SourceFor sources,QObject *parent=nullptr);
     QVariantMap data() const {return m_data;}
     Q_INVOKABLE bool candles(const QString &coin,int interval);
     Q_INVOKABLE bool prints(const QString &coin);
     Q_INVOKABLE bool balance(const QString &coin);
+    // "walletBalance:<coin>": the balance of the wallet chosen to trade that coin from (same node)
+    Q_INVOKABLE bool walletBalance(const QString &coin);
     Q_INVOKABLE bool usdPrices();
     Q_INVOKABLE bool noirTrade();
     // The Monzero pool's payouts to this wallet's address (auto-sell of mined XMZ): only their
@@ -45,6 +49,7 @@ signals:
 private:
     void get(const QStringList &bases,const QString &path,const QString &key,int index=0);
     void store(const QString &key,const QVariant &value);
+    bool fetchBalance(const QString &coin,const QString &key,const Source &source,const QString &account,const QString &tokenAccount);
     SourceFor m_sources;
     QNetworkAccessManager *m_net;
     QVariantMap m_data;

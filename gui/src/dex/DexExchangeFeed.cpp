@@ -160,23 +160,30 @@ bool DexExchangeFeed::noirTrade() {
 bool DexExchangeFeed::balance(const QString &coin) {
     if (!knownCoin(coin)) return false;
     const auto source=m_sources(coin);
-    const auto key="balance:"+coin;
-    if (m_pending.value(key) || !allowedBase(source.rpc) || source.account.isEmpty()) return false;
-    if (source.solana ? !DexChains::solanaAddress(source.account) : !DexChains::evmAddress(source.account)) return false;
-    // USDT on Solana: the trade account's own USDT token account, read directly
+    return fetchBalance(coin,"balance:"+coin,source,source.account,source.tokenAccount);
+}
+bool DexExchangeFeed::walletBalance(const QString &coin) {
+    if (!knownCoin(coin)) return false;
+    const auto source=m_sources(coin);
+    return fetchBalance(coin,"walletBalance:"+coin,source,source.wallet,source.walletTokenAccount);
+}
+bool DexExchangeFeed::fetchBalance(const QString &coin,const QString &key,const Source &source,const QString &account,const QString &tokenAccount) {
+    if (m_pending.value(key) || !allowedBase(source.rpc) || account.isEmpty()) return false;
+    if (source.solana ? !DexChains::solanaAddress(account) : !DexChains::evmAddress(account)) return false;
+    // USDT on Solana: the account's own USDT token account, read directly
     const bool token=coin=="USDT";
-    if (token && !DexChains::solanaAddress(source.tokenAccount)) return false;
+    if (token && !DexChains::solanaAddress(tokenAccount)) return false;
     m_pending.insert(key,true);
     const QJsonObject call=token
-        ? QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","getAccountInfo"},{"params",QJsonArray{source.tokenAccount,
+        ? QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","getAccountInfo"},{"params",QJsonArray{tokenAccount,
               QJsonObject{{"encoding","base64"},{"commitment","confirmed"}}}}}
         : source.solana
-        ? QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","getBalance"},{"params",QJsonArray{source.account,QJsonObject{{"commitment","confirmed"}}}}}
+        ? QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","getBalance"},{"params",QJsonArray{account,QJsonObject{{"commitment","confirmed"}}}}}
         // USDT (BEP-20) on BNB Smart Chain: balanceOf(account) at BSC-USD; the answer is hex like a balance
         : coin=="USDT-BSC"
         ? QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","eth_call"},{"params",QJsonArray{
-              QJsonObject{{"to","0x55d398326f99059fF775485246999027B3197955"},{"data","0x70a08231"+QString(24,'0')+source.account.mid(2).toLower()}},"latest"}}}
-        : QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","eth_getBalance"},{"params",QJsonArray{source.account,"latest"}}};
+              QJsonObject{{"to","0x55d398326f99059fF775485246999027B3197955"},{"data","0x70a08231"+QString(24,'0')+account.mid(2).toLower()}},"latest"}}}
+        : QJsonObject{{"jsonrpc","2.0"},{"id",1},{"method","eth_getBalance"},{"params",QJsonArray{account,"latest"}}};
     QNetworkRequest request{QUrl(source.rpc)};
     request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
     request.setTransferTimeout(TimeoutMs);

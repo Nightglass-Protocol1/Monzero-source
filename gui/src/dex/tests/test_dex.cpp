@@ -1,3 +1,5 @@
+#include "../DexWalletKeyRing.h"
+#include "../DexSolana.h"
 #include "../DexDeployment.h"
 #include "../DexWalletDerivedKeys.h"
 #include "../DexTradeKeyStore.h"
@@ -581,6 +583,248 @@ private slots:
         EvmMarketJob u;
         if (u.configure(write("usdt.json",usdt))) QCOMPARE(u.pairName(),QString("USDT-BSC/XMR"));
         QCOMPARE(EvmMarketJob::priceText("500000000000000000","1500000000000",18,12),QString("0.333333"));
+    }
+    // A Solana wallet's USDT account, as the helper (and the SPL program) derive it
+    void solanaTokenAccountsMatchTheHelper() {
+        const QString mint="Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+        const QList<QPair<QString,QString>> vectors{
+            {"AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9","Dp4RoKauD2MxBySV6szUoKNfsBamrkDi1NBt7oXmrHEa"},
+            {"9psHE3W85Rix7tHc9Q97UCAHG212HADqBryFhPgCjUgh","CQ2bGwui3MJpgmG1nozp4gHyJThgymcdkTtVJZbdRUti"},
+            {"3pYhU9juSMSYob4oMcrsy38HU9PznzofiHs8qxDeWGct","CqMB6zjgrcVj3dnWuGEr276ThAz654uw69nNXUSfifoE"},
+            {"7RQth22a5riMzLw1g2Kxdo5HhJszNBgy6YTf4eMoQVy4","GLFGixK1eX7Z8NEq1g1SZQxMddywVJKFVgAU9rvAqD4F"},
+            {"2btLJAAb1S3x6hZYdVyAePjqtQYi2ZBSRGy4569RZu8h","3WD9WjzpnctgYDYVC2fNiZMDaPKEN9GtQiJCzcJbN239"}};
+        for (const auto &v:vectors) {
+            QCOMPARE(DexSolana::tokenAccount(v.first,mint),v.second);
+            QCOMPARE(DexSolana::encode(DexSolana::decode(v.first)),v.first);
+            QVERIFY(DexSolana::onCurve(DexSolana::decode(v.first)));    // a wallet key is a point
+            QVERIFY(!DexSolana::onCurve(DexSolana::decode(v.second)));  // a program address is not
+        }
+        QVERIFY(DexSolana::decode("0OIl").isEmpty());
+        QVERIFY(DexSolana::tokenAccount("short",mint).isEmpty());
+        QCOMPARE(DexSolana::encode(QByteArray(32,'\0')),QString(32,'1'));
+    }
+    // Trading from the user's own wallet: the key is kept per folder, sealed for restarts (opens
+    // only with the same trading keys, only in its own folder), inherited by an offer's rest, and
+    // wiped with the sealed copy when the folder ends
+    void walletKeyRingSealsPerFolder() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto a=root.filePath("evm-trades/97/offer-a"),b=root.filePath("evm-trades/97/offer-b"),sol=root.filePath("evm-trades/501000101/take-c");
+        for (const auto &d:{a,b,sol}) QVERIFY(QDir().mkpath(d));
+        const QByteArray seed=QByteArray(64,'3'),tradeKey=QByteArray(64,'4');
+        DexWalletKeys bnb{"BNB","bnb wallet","0x55511132782276b5D14cFa7D6E0C5FA317eFe294",QByteArray(64,'a')};
+        DexWalletKeys sk{"SOL","sol wallet","9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",QByteArray(64,'b')};
+        QVERIFY(bnb.valid());QVERIFY(sk.valid());
+        {   // junk is refused
+            DexWalletKeys bad=bnb;bad.keyHex=QByteArray(63,'a');QVERIFY(!bad.valid());
+            bad=bnb;bad.address="9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";QVERIFY(!bad.valid());
+            bad=bnb;bad.network="XMZ";QVERIFY(!bad.valid());
+            bad=bnb;bad.keyHex=QByteArray(64,'0');QVERIFY(!bad.valid());
+        }
+        {
+            DexWalletKeyRing ring;
+            QVERIFY(!ring.put(a,bnb));                    // no seal key yet: a key that could not survive a restart is not kept
+            ring.setSealSeed(seed);
+            QVERIFY(ring.put(a,bnb));QVERIFY(ring.put(sol,sk));
+            QVERIFY(!ring.put("relative/dir",bnb));
+            const QFileInfo sealed(a+"/"+DexWalletKeyRing::SealedName);
+            QVERIFY(sealed.exists());
+            QCOMPARE(sealed.permissions()&(QFileDevice::ReadGroup|QFileDevice::ReadOther),QFileDevice::Permissions());
+            QFile f(sealed.filePath());QVERIFY(f.open(QIODevice::ReadOnly));
+            QVERIFY(!f.readAll().contains(QByteArray(64,'a')));   // never in the clear
+            // The helper's keys: EVM wallet key as the EVM key; SOL: the trade key names it, the wallet signs
+            const auto ek=ring.swapKeys(a,seed,tradeKey);
+            QCOMPARE(ek.value("walletKeys").toBool(),true);QCOMPARE(ek.value("evmKeyHex").toString(),QString(64,'a'));QVERIFY(!ek.contains("solKeyHex"));
+            const auto sk2=ring.swapKeys(sol,seed,tradeKey);
+            QCOMPARE(sk2.value("evmKeyHex").toString(),QString(tradeKey));QCOMPARE(sk2.value("solKeyHex").toString(),QString(64,'b'));
+            QVERIFY(ring.swapKeys(b,seed,tradeKey).isEmpty());   // not a wallet folder
+            // An offer's rest trades from the same wallet
+            QVERIFY(ring.inherit(a,b));QCOMPARE(ring.swapKeys(b,seed,tradeKey).value("evmKeyHex").toString(),QString(64,'a'));
+            QCOMPARE(ring.info(a).value("wallet").toString(),QString("bnb wallet"));
+            // holds: each wallet once
+            QCOMPARE(ring.holds({a,b,sol}).size(),2);
+        }
+        {   // After a restart: the sealed copies, opened with the same trading keys only
+            DexWalletKeyRing other;other.setSealSeed(QByteArray(64,'5'));
+            QVERIFY(other.isWalletFolder(a));QVERIFY(other.swapKeys(a,seed,tradeKey).isEmpty());
+            DexWalletKeyRing ring;
+            ring.scan(root.filePath("evm-trades"));
+            QCOMPARE(ring.folders().size(),3);
+            QCOMPARE(ring.info(a).value("address").toString(),bnb.address);   // known before it can be opened
+            QCOMPARE(ring.holds({a}).size(),1);
+            QVERIFY(ring.swapKeys(a,seed,tradeKey).isEmpty());   // not opened yet
+            ring.setSealSeed(seed);
+            QCOMPARE(ring.swapKeys(a,seed,tradeKey).value("evmKeyHex").toString(),QString(64,'a'));
+            // moved to another folder, a sealed copy does not open
+            QVERIFY(QFile::remove(b+"/"+DexWalletKeyRing::SealedName));
+            QVERIFY(QFile::copy(a+"/"+DexWalletKeyRing::SealedName,b+"/"+DexWalletKeyRing::SealedName));
+            DexWalletKeyRing fresh;fresh.setSealSeed(seed);
+            QVERIFY(fresh.swapKeys(b,seed,tradeKey).isEmpty());
+            // ended: the key and the sealed copy go
+            ring.forget(a);
+            QVERIFY(!QFile::exists(a+"/"+DexWalletKeyRing::SealedName));QVERIFY(!ring.isWalletFolder(a));
+        }
+    }
+    // A market's order from the user's wallet: the wallet's key goes to that order's folder only;
+    // every run of that folder carries it (never the trade account's), other folders keep the trade
+    // account's keys, and a post that made nothing drops the key again
+    void walletKeysRunOnlyTheirFolder() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path(),trades=dir+"/evm-trades/97";
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner) && f.write(data)==data.size();};
+        const auto ok=[](QJsonObject o){o.insert("schema","monzero-xmz-evm-helper-response-v1");o.insert("ok",true);return QJsonDocument(o).toJson(QJsonDocument::Compact);};
+        const QJsonObject listing{{"id","0x"+QString(64,'a')},{"pair","BNB/XMZ"},{"side","sell-xmz"},{"value","0x6f05b59d3b20000"},{"xmz","150000000000000"},
+            {"maker","0x55511132782276b5D14cFa7D6E0C5FA317eFe294"},{"expiresAt",4000000000.0},{"chainId",97.0}};
+        QVERIFY(put(dir+"/listing.json",QJsonDocument(QJsonObject{{"listing",QJsonObject{{"listing",listing},{"signature","0x00"}}},{"takenBy",QJsonValue()}}).toJson()));
+        QVERIFY(put(dir+"/resp-post.json",ok({{"posted",1}})));
+        QVERIFY(put(dir+"/resp-serve.json",ok({{"taken",false}})));
+        QVERIFY(put(dir+"/fail-post.json",QByteArray("{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":false,\"error\":\"not enough BNB\"}")));
+        // The stand-in helper: logs, makes the offer's folder on a post (unless told to fail)
+        const auto helper=dir+"/helper";
+        QVERIFY(put(helper,QStringLiteral("#!/bin/sh\nreq=$(cat)\nprintf '%s\\n' \"$req\" >> %1/log\n"
+            "cmd=$(printf %s \"$req\" | sed -n 's/.*\"command\":\"\\([A-Za-z]*\\)\".*/\\1/p')\n"
+            "folder=$(printf %s \"$req\" | sed -n 's/.*\"tradeDir\":\"\\([^\"]*\\)\".*/\\1/p')\n"
+            "if [ \"$cmd\" = post ] && [ -e %1/fail ]; then cat %1/fail-post.json; exit 0; fi\n"
+            "if [ \"$cmd\" = post ]; then mkdir -p \"$folder\"; cp %1/listing.json \"$folder/listing.json\"; fi\n"
+            "cat %1/resp-$cmd.json\n").arg(dir).toUtf8()));
+        QFile self(helper);QVERIFY(self.open(QIODevice::ReadOnly));
+        const auto digest=QString::fromLatin1(QCryptographicHash::hash(self.readAll(),QCryptographicHash::Sha256).toHex());
+        const QJsonObject wallet{{"url","http://127.0.0.1:1"}};
+        const QJsonObject config{{"schema","monzero-private-xmz-evm-market-v1"},{"helper",helper},{"helperDigest",digest},{"tradesDir",trades},
+            {"evmRpc","http://127.0.0.1:18546"},{"chainId",97.0},{"accountIndex",0.0},{"mainWallet",wallet},{"swapWallet",wallet},{"relays",QJsonArray{"http://127.0.0.1:2"}}};
+        const auto path=dir+"/market.json";
+        QVERIFY(put(path,QJsonDocument(config).toJson(QJsonDocument::Compact)));QVERIFY(QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner));
+        DexWalletKeyRing ring;ring.setSealSeed(QByteArray(64,'3'));
+        EvmMarketJob job;QVERIFY(job.configure(path));
+        job.setSwapKeys(QByteArray(64,'3'),QByteArray(64,'4'));job.setKeyRing(&ring);
+        auto idle=[&]{for (int i=0;i<200 && job.status().value("busy").toBool();++i) QTest::qWait(25);};
+        auto requests=[&]{QFile log(dir+"/log");QList<QJsonObject> out;if (log.open(QIODevice::ReadOnly)) for (const auto &l:log.readAll().split('\n')) if (!l.isEmpty()) out.append(QJsonDocument::fromJson(l).object());return out;};
+        const DexWalletKeys mine{"BNB","bnb wallet","0x55511132782276b5D14cFa7D6E0C5FA317eFe294",QByteArray(64,'a')};
+        // A post that fails: nothing was made, the key does not stay
+        QVERIFY(put(dir+"/fail","1"));
+        job.armWalletKeys(mine);
+        QByteArray seed;
+        QVERIFY(job.post(seed,97,"sell-xmz","500000000000000000","150000000000000",QString(),3600));idle();
+        auto r=requests();QCOMPARE(r.size(),1);
+        const auto failedFolder=r.last().value("tradeDir").toString();
+        QCOMPARE(r.last().value("tick").toObject().value("swapKeys").toObject().value("evmKeyHex").toString(),QString(64,'a'));
+        QVERIFY(!QFile::exists(failedFolder+"/"+DexWalletKeyRing::SealedName));QVERIFY(!QFileInfo::exists(failedFolder));
+        QVERIFY(ring.folders().isEmpty());
+        // A post that works: the folder trades from the wallet from now on
+        QVERIFY(QFile::remove(dir+"/fail"));
+        job.armWalletKeys(mine);
+        QVERIFY(job.post(seed,97,"sell-xmz","500000000000000000","150000000000000",QString(),3600));idle();
+        r=requests();QCOMPARE(r.size(),2);
+        const auto folder=r.last().value("tradeDir").toString();
+        const auto keys=r.last().value("tick").toObject().value("swapKeys").toObject();
+        QCOMPARE(keys.value("walletKeys").toBool(),true);QCOMPARE(keys.value("evmKeyHex").toString(),QString(64,'a'));
+        QCOMPARE(keys.value("swapSeedHex").toString(),QString(64,'3'));
+        QVERIFY(QFile::exists(folder+"/"+DexWalletKeyRing::SealedName));
+        QCOMPARE(QFileInfo(folder).permissions()&(QFileDevice::ReadGroup|QFileDevice::ReadOther|QFileDevice::ExeOther),QFileDevice::Permissions());
+        // The arming was for that post only: the next post is the trade account's
+        QVERIFY(job.post(seed,97,"sell-xmz","500000000000000000","150000000000000",QString(),3600));idle();
+        r=requests();
+        QVERIFY(!r.last().value("tick").toObject().value("swapKeys").toObject().contains("walletKeys"));
+        QCOMPARE(r.last().value("tick").toObject().value("swapKeys").toObject().value("evmKeyHex").toString(),QString(64,'4'));
+        // Serving the wallet's offer: the wallet's keys; My orders names the wallet
+        bool sawWallet=false,sawAccount=false;
+        for (int i=0;i<4;++i) {QByteArray s;job.step(s);idle();
+            const auto q=requests().last();
+            if (q.value("command")!="serve") continue;
+            const auto k=q.value("tick").toObject().value("swapKeys").toObject();
+            if (q.value("tradeDir")==folder) {sawWallet=true;QCOMPARE(k.value("evmKeyHex").toString(),QString(64,'a'));QVERIFY(k.value("walletKeys").toBool());}
+            else {sawAccount=true;QCOMPARE(k.value("evmKeyHex").toString(),QString(64,'4'));}
+        }
+        QVERIFY(sawWallet);QVERIFY(sawAccount);
+        for (const auto &v:job.status().value("mine").toList()) {
+            const auto m=v.toMap();
+            QCOMPARE(m.value("fromWallet").toBool(),m.value("folder")==folder);
+            if (m.value("folder")==folder) QCOMPARE(m.value("wallet").toMap().value("wallet").toString(),QString("bnb wallet"));
+        }
+        // The wallet's key cannot be opened (another session's trading keys): its folder does not
+        // run at all, never with the trade account's keys
+        DexWalletKeyRing locked;locked.setSealSeed(QByteArray(64,'9'));
+        job.setKeyRing(&locked);
+        const int before=requests().size();
+        for (int i=0;i<4;++i) {QByteArray s;job.step(s);idle();}
+        for (const auto &q:requests().mid(before)) QVERIFY(q.value("tradeDir")!=folder);
+    }
+    // The engine's orders from the user's wallet: asked in Monzero Wallet first (the asker), placed
+    // only with the key of the wallet chosen under "Trade from"; refused clearly without one
+    void walletOrdersAskTheAppFirst() {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const auto dir=root.path(),trades=dir+"/evm-trades/97";
+        auto put=[](const QString &path,const QByteArray &data){QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner) && f.write(data)==data.size();};
+        const auto ok=[](QJsonObject o){o.insert("schema","monzero-xmz-evm-helper-response-v1");o.insert("ok",true);return QJsonDocument(o).toJson(QJsonDocument::Compact);};
+        // 0.5 tBNB for 1,500 XMZ
+        const QJsonObject listing{{"id","0x"+QString(64,'a')},{"pair","BNB/XMZ"},{"side","sell-xmz"},{"value","0x6f05b59d3b20000"},{"xmz","150000000000000"},
+            {"maker","0x5138775820628775ce6d90b7fee72c854d18cbf6"},{"expiresAt",4000000000.0},{"chainId",97.0}};
+        QVERIFY(put(dir+"/resp-listings.json",ok({{"listings",QJsonArray{QJsonObject{{"signed",QJsonObject{{"listing",listing},{"signature","0x00"}}},{"relays",QJsonArray{"r1"}}}}}})));
+        const auto helper=dir+"/helper";
+        QVERIFY(put(helper,QStringLiteral("#!/bin/sh\nreq=$(cat)\nprintf '%s\\n' \"$req\" >> %1/log\n"
+            "cmd=$(printf %s \"$req\" | sed -n 's/.*\"command\":\"\\([A-Za-z]*\\)\".*/\\1/p')\n"
+            "cat %1/resp-$cmd.json 2>/dev/null || echo '{\"schema\":\"monzero-xmz-evm-helper-response-v1\",\"ok\":false,\"error\":\"no\"}'\n").arg(dir).toUtf8()));
+        QFile self(helper);QVERIFY(self.open(QIODevice::ReadOnly));
+        const auto digest=QString::fromLatin1(QCryptographicHash::hash(self.readAll(),QCryptographicHash::Sha256).toHex());
+        const QJsonObject wallet{{"url","http://127.0.0.1:1"}};
+        const QJsonObject config{{"schema","monzero-private-xmz-evm-market-v1"},{"helper",helper},{"helperDigest",digest},{"tradesDir",trades},
+            {"evmRpc","http://127.0.0.1:18546"},{"chainId",97.0},{"accountIndex",0.0},{"mainWallet",wallet},{"swapWallet",wallet},{"relays",QJsonArray{"http://127.0.0.1:2"}}};
+        const auto path=dir+"/market.json";
+        QVERIFY(put(path,QJsonDocument(config).toJson(QJsonDocument::Compact)));QVERIFY(QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner));
+        DexEngine engine;
+        QVERIFY(engine.addEvmMarket(path));
+        QVERIFY(engine.refreshEvmOffers("BNB/XMZ"));
+        for (int i=0;i<200 && engine.evmMarketStatus().value("BNB").toMap().value("busy").toBool();++i) QTest::qWait(25);
+        QCOMPARE(engine.evmMarketStatus().value("BNB").toMap().value("listings").toList().size(),1);
+        engine.applyUnlockedTradeKeys(QByteArray(64,'3'),QByteArray(64,'4'),"0x5138775820628775ce6d90b7fee72c854d18cbf6");
+        QStringList asked;
+        engine.setTradeKeyAsker([&](const QString &n,const QString &w,const QString &o){asked<<n+"|"+w+"|"+o;return true;});
+        QVariantList holds;bool holdsSent=false;
+        engine.setTradeHoldsSink([&](const QVariantList &h){holds=h;holdsSent=true;});
+        const QVariantList take{QVariantMap{{"id","0x"+QString(64,'a')},{"xmz",""}}};
+        QCOMPARE(engine.walletNetworkFor(97),QString("BNB"));QCOMPARE(engine.walletNetworkFor(100000097),QString("BNB"));
+        QCOMPARE(engine.walletNetworkFor(501000101),QString("SOL"));QCOMPARE(engine.walletNetworkFor(11155111),QString("ETH"));
+        engine.setTradeFromWallets(true);
+        // No BNB wallet chosen: refused, and the message says what to do
+        QVERIFY(!engine.takeEvmOffers(take));QVERIFY(asked.isEmpty());
+        QVERIFY(engine.evmMarketStatus().value("BNB").toMap().value("message").toString().contains("Create or restore a BNB Smart Chain wallet"));
+        const QString addr="0x55511132782276b5D14cFa7D6E0C5FA317eFe294";
+        engine.setTradeWallet("BNB","bnb wallet",addr);
+        QVERIFY(engine.takeEvmOffers(take));
+        QCOMPARE(asked.size(),1);
+        QVERIFY(asked.first().startsWith("BNB|bnb wallet|Buy 1500 XMZ for 0.5 BNB"));
+        QCOMPARE(engine.walletOrder().value("state").toString(),QString("asking"));
+        QCOMPARE(engine.pendingTakes(),0);                     // nothing taken before the user confirms
+        QVERIFY(!engine.takeEvmOffers(take));                  // one order waits at a time
+        // Cancelled in the app: nothing placed
+        QByteArray none;
+        engine.tradeKeyAnswered("declined","You cancelled the order in Monzero Wallet.","BNB",QString(),none);
+        QCOMPARE(engine.walletOrder().value("state").toString(),QString("declined"));
+        QCOMPARE(engine.pendingTakes(),0);
+        // The key of another wallet than the chosen one: refused, wiped
+        QVERIFY(engine.takeEvmOffers(take));
+        QByteArray other(64,'c');
+        engine.tradeKeyAnswered("granted",QString(),"BNB","0x1111111111111111111111111111111111111111",other);
+        QVERIFY(other.isEmpty());
+        QCOMPARE(engine.walletOrder().value("state").toString(),QString("failed"));
+        QCOMPARE(engine.pendingTakes(),0);
+        // Confirmed with the chosen wallet's key: placed (the take runs from that wallet)
+        QVERIFY(engine.takeEvmOffers(take));
+        QByteArray key(64,'a');
+        engine.tradeKeyAnswered("granted",QString(),"BNB",addr.toLower(),key);
+        QVERIFY(key.isEmpty());
+        QCOMPARE(engine.walletOrder().value("state").toString(),QString("placed"));
+        // Holds: a wallet trade that is agreed holds its wallet; once finished its key goes
+        auto *ring=engine.walletKeyRing();
+        const auto agreed=trades+"/take-agreed";QVERIFY(QDir().mkpath(agreed));QVERIFY(put(agreed+"/journal.json","{}"));
+        QVERIFY(ring->put(agreed,DexWalletKeys{"BNB","bnb wallet",addr,QByteArray(64,'a')}));
+        engine.refreshWalletHolds();QVERIFY(holdsSent);
+        QCOMPARE(holds.size(),1);QCOMPARE(holds.first().toMap().value("address").toString(),addr);
+        QVERIFY(put(agreed+"/finished","finished\n"));
+        engine.refreshWalletHolds();
+        QVERIFY(holds.isEmpty());QVERIFY(!QFile::exists(agreed+"/"+DexWalletKeyRing::SealedName));
+        // Off again: no asking
+        engine.setTradeFromWallets(false);
+        asked.clear();engine.takeEvmOffers(take);QVERIFY(asked.isEmpty());
     }
     // Direct (coin <-> coin) trades through a stand-in helper: the offers shown in book terms, a
     // take that agrees, the taker's approval of exactly the terms shown, steps until it swapped,

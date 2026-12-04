@@ -5,6 +5,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QVariantList>
+#include "DexWalletKeyRing.h"
 // Public XMZ<->ETH/BNB offers through the pinned monzero-dex-evm-helper (one JSON request per run):
 // list the relays' offers (checked by the helper: maker signature, pinned contract), post one,
 // answer takes of ours (serve), take one, cancel ours, report a finished claim for the chart.
@@ -40,6 +41,13 @@ private:
 public:
     // Keys of the trade account from the light-wallet vault (hex); used instead of a wallet seed
     void setSwapKeys(const QByteArray &swapSeedHex,const QByteArray &evmKeyHex);
+    // Trading from the user's own wallets: folders the ring knows run with that wallet's keys
+    void setKeyRing(DexWalletKeyRing *ring) {m_ring=ring;}
+    // The next post or take trades from this wallet (its folder gets the keys); one use
+    void armWalletKeys(const DexWalletKeys &keys) {m_armed.wipe();m_armed=keys;}
+    void disarmWalletKeys() {m_armed.wipe();m_armed=DexWalletKeys{};}
+    // A folder's state as My orders shows it (open, agreed, finished, cancelled, expired, …); "" unknown
+    QString folderState(const QString &folder) const;
     QJsonObject config() const {return m_config;}
     // The values a trade config for EvmTradeJob needs (helper, endpoints, account)
     QJsonObject tradeConfig(const QString &tradeDir) const;
@@ -70,7 +78,11 @@ private:
     QByteArray m_swapSeedHex,m_evmKeyHex;
     struct Folder {QString path,kind,listingId,state,detail;QJsonObject listing;bool renew=false;};
     bool run(const QJsonObject &request,const QString &folder);
-    bool tickConfig(QByteArray &walletSeed,QJsonObject *out) const;
+    bool tickConfig(QByteArray &walletSeed,QJsonObject *out,const QString &folder) const;
+    // An armed wallet's keys go to the new folder before its first run (false: not kept)
+    bool keepArmedKeys(const QString &folder);
+    DexWalletKeyRing *m_ring=nullptr;
+    DexWalletKeys m_armed;
     void scanFolders();
     void drain();
     void finish(bool success);

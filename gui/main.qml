@@ -1780,6 +1780,8 @@ ApplicationWindow {
         property string dexExternalWallets: "{}"
         // The engine pays finished trades out to these by itself (before the DEX page's account)
         onDexExternalWalletsChanged: appWindow.dexSendOwnWallets()
+        // DEX: the Monzero Wallet app's wallet each network trades from, by name: {"ETH": "eth1", …}
+        property string dexTradeFrom: "{}"
         // DEX: approve each trade as soon as its terms are agreed (no click per trade)
         property bool dexAutoApprove: true
         // DEX: the simple Swap screen first (the order book and limit orders under "Advanced")
