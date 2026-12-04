@@ -4,6 +4,13 @@ Back up wallet files, mnemonic seeds and the node data directory before
 replacing any binary. Never enter a Monero seed into Monzero or a Monzero seed
 into Monero.
 
+## v1.3.16: trade from your own wallets
+No consensus change. Close the old wallet, node and Monzero Wallet, unpack v1.3.16 and start it:
+same wallet files, node data, trading keys and trading wallets. v1.3.16 needs the Monzero Wallet
+app shipped with it (it asks for its own confirmation of each order). Trades started with v1.3.15
+finish as before. Coins in old ETH/BNB/SOL trade accounts stay there until you move them from
+Exchange > Funds. To go back, finish or refund running trades first, then start the v1.3.15 files.
+
 ## v1.3.15: trading XMZ goes back to your own wallet
 No consensus change. Close the old wallet and node, unpack v1.3.15 and start it: same wallet files,
 node data, trading keys and trading wallets. The first time you move trading XMZ back, the wallet

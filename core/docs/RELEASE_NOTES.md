@@ -1,3 +1,33 @@
+# Monzero v1.3.16 release notes
+
+Release label: v1.3.16
+
+Monzero v1.3.16 lets the desktop wallet (Linux and Windows) trade straight from the wallets in
+the Wallets area. It changes no consensus rule, no trade message and no fee, and the DEX relays
+are unchanged, so v1.3.13 to v1.3.16 wallets trade with each other.
+
+## New: trade from your own wallets
+
+- **No separate trade account to fill.** On the Exchange, the XMZ/ETH, XMZ/BNB and XMZ/SOL
+  pairs now trade from your ETH, BNB or SOL wallet in Monzero Wallet (the Wallets area). The
+  Exchange shows that wallet's balance under "Trade from"; with more than one, you choose which.
+  Without a wallet for that network it says so: create or restore one in the Wallets area first.
+- **Each order is confirmed in Monzero Wallet** with your PIN or wallet password. The window
+  shows the order, the wallet and its address before anything is signed.
+- **The rest runs by itself.** Once confirmed, the trade locks from that wallet, and what you
+  get, or a refund if the other trader does not finish, comes back to it without asking again,
+  also after a restart and also while Monzero Wallet is closed.
+- **While a trade runs, sends from that wallet wait** so the trade always has its coins.
+- XMZ still trades from the Monzero wallet's trading wallet, as before.
+- Coin-for-coin pairs (such as BNB/ETH) still use the trade accounts.
+
+Good to know: your wallet's address is part of the order other traders see, the wallet needs a
+little ETH, BNB or SOL for network fees, and while one of its trades runs Monzero can sign that
+trade's steps with the wallet's key. Coins left in an old trade account can be moved to your
+wallet from Exchange > Funds.
+
+The Exchange now also connects to Monzero Wallet by itself when it is already running.
+
 # Monzero v1.3.15 release notes
 
 Release label: v1.3.15
