@@ -28,8 +28,9 @@ wallet from Exchange > Funds.
 
 The Exchange now also connects to Monzero Wallet by itself when it is already running.
 
-On Linux aarch64 (Raspberry Pi and other ARM computers), where there is no Wallets area, the
-Exchange keeps using the trade accounts exactly as in v1.3.15.
+Where Monzero Wallet cannot run, the Exchange keeps using the trade accounts exactly as in
+v1.3.15: on Linux aarch64 (Raspberry Pi and other ARM computers), which has no Wallets area, and on
+Linux older than Ubuntu 24.04 or Debian 13 (glibc older than 2.38).
 
 # Monzero v1.3.15 release notes
 
