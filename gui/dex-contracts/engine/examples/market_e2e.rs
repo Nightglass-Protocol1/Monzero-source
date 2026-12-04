@@ -57,9 +57,16 @@ fn chain_id() -> u64 {
     env("CHAIN_ID", if mainnet() { "56" } else { "11155111" }).parse().expect("CHAIN_ID")
 }
 
-/// The chain's own coin: BNB on BNB Smart Chain (56, 97), ETH otherwise
+/// Solana devnet (CHAIN_ID 501000102): the helper reads the Solana RPC from evmRpc
+fn sol() -> bool {
+    chain_id() == 501_000_102
+}
+
+/// The chain's own coin: BNB on BNB Smart Chain (56, 97), SOL on Solana, ETH otherwise
 fn evm_coin() -> &'static str {
-    if matches!(chain_id(), 56 | 97) {
+    if sol() {
+        "SOL"
+    } else if matches!(chain_id(), 56 | 97) {
         "BNB"
     } else {
         "ETH"
@@ -76,13 +83,18 @@ fn evm_rpc() -> String {
     env("EVM_RPC", match chain_id() {
         56 => "https://bsc-rpc.publicnode.com",
         97 => "https://bsc-testnet-rpc.publicnode.com",
+        501_000_102 => "https://api.devnet.solana.com",
         1 => "https://ethereum-rpc.publicnode.com",
         _ => "https://ethereum-sepolia-rpc.publicnode.com",
     })
 }
 
-/// An EVM account's balance in wei
+/// A trader's balance in the chain's smallest unit (wei, or lamports on Solana)
 async fn evm_balance(address: &str) -> u128 {
+    if sol() {
+        let account = monzero_dex_evm::sol::from_base58(address).expect("Solana address");
+        return monzero_dex_evm::sol::balance(&evm_rpc(), &account).await.expect("Solana RPC") as u128;
+    }
     let r: Value = reqwest::Client::new()
         .post(evm_rpc())
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, "latest"]}))
@@ -94,6 +106,25 @@ async fn evm_balance(address: &str) -> u128 {
         .await
         .expect("EVM RPC answer");
     u128::from_str_radix(r["result"].as_str().unwrap_or("0x0").trim_start_matches("0x"), 16).unwrap_or(0)
+}
+
+/// Tops a Solana account up to FUND_LAMPORTS from the devnet deployer key (SOL_FUNDER)
+async fn fund_sol(address: &str) {
+    let want: u64 = env("FUND_LAMPORTS", "0").parse().unwrap();
+    let have = evm_balance(address).await as u64;
+    if want == 0 || have >= want {
+        return;
+    }
+    let home = env("HOME", "/root");
+    let funder = monzero_dex_evm::sol::relayer_key(&std::fs::read_to_string(env("SOL_FUNDER", &format!("{home}/.config/monzero-dex/solana-deployer.json"))).unwrap()).unwrap();
+    let rpc = evm_rpc();
+    let funder_has = monzero_dex_evm::sol::balance(&rpc, &funder.verifying_key().to_bytes()).await.unwrap();
+    // pay_out sends all but `keep`
+    let keep = funder_has.saturating_sub(want - have + 5000);
+    let to = monzero_dex_evm::sol::from_base58(address).unwrap();
+    let r = monzero_dex_evm::sol::pay_out(&rpc, &funder, &to, keep).await;
+    log(format!("funded {address} with {} lamports: {r:?}", want - have));
+    tokio::time::sleep(Duration::from_secs(15)).await;
 }
 
 fn log(msg: impl AsRef<str>) {
@@ -235,10 +266,26 @@ impl Side {
         let own = [seed, format!("{name} app").as_bytes()].concat();
         let swap_seed = monzero_evm_keys::swap_seed(&own);
         let key = evm_account(seed, index).unwrap();
+        // On Solana, a wallet-keys trader trades from its own Solana wallet key (as a Monzero
+        // Wallet app's SOL wallet would hand over); otherwise from the account derived from the EVM key
+        let evm_bytes: [u8; 32] = key.to_bytes().into();
+        let sol_wallet = (sol() && wallet_keys(name)).then(|| {
+            use sha2::Digest;
+            let d: [u8; 32] = sha2::Sha256::digest([seed, b"market_e2e sol wallet", &index.to_be_bytes()].concat()).into();
+            ed25519_dalek::SigningKey::from_bytes(&d)
+        });
+        let address = match (&sol_wallet, sol()) {
+            (Some(w), _) => monzero_dex_evm::sol::to_base58(&w.verifying_key().to_bytes()),
+            (None, true) => monzero_dex_evm::sol::to_base58(&monzero_dex_evm::sol::account_key(&evm_bytes).verifying_key().to_bytes()),
+            (None, false) => key.address().to_string(),
+        };
         let tick = json!({
             "evmRpc": evm_rpc(),
             "swapKeys": if wallet_keys(name) {
-                json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes()), "walletKeys": true})
+                match &sol_wallet {
+                    Some(w) => json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes()), "walletKeys": true, "solKeyHex": hex::encode(w.to_bytes())}),
+                    None => json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes()), "walletKeys": true}),
+                }
             } else {
                 json!({"swapSeedHex": hex::encode(*swap_seed), "evmKeyHex": hex::encode(key.to_bytes())})
             },
@@ -246,8 +293,11 @@ impl Side {
             "swapWallet": swap_ep,
             "witnessDaemons": env("WITNESSES", "").split(',').filter(|w| !w.is_empty()).collect::<Vec<_>>(),
         });
-        log(format!("{name}: account {}{}", key.address(), if wallet_keys(name) { " (the user's own wallet: walletKeys)" } else { "" }));
-        (Side { name, dir: dir.join("trade"), tick, address: key.address().to_string(), _procs: procs }, main)
+        log(format!("{name}: account {address}{}", if wallet_keys(name) { " (the user's own wallet: walletKeys)" } else { "" }));
+        if sol() {
+            fund_sol(&address).await;
+        }
+        (Side { name, dir: dir.join("trade"), tick, address, _procs: procs }, main)
     }
 
     async fn call(&self, command: &str, extra: Value) -> Value {
