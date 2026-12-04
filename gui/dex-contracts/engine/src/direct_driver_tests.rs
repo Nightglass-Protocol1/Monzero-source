@@ -25,6 +25,10 @@ struct World {
     /// Signed calls: (contract index, sender, call)
     calls: Vec<(usize, Address, EvmCall)>,
     applied: std::collections::BTreeSet<usize>,
+    /// Signed calls whose nonce another transaction of the account took: never mined
+    dropped: std::collections::BTreeSet<usize>,
+    /// The next refund signed is dropped (the user sent from the same wallet at that moment)
+    drop_next_refund: bool,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -115,6 +119,8 @@ impl World {
             contracts: [self.contracts[0].clone_state(), self.contracts[1].clone_state()],
             calls: vec![(leg, from, call.clone())],
             applied: Default::default(),
+            dropped: Default::default(),
+            drop_next_refund: false,
         };
         copy.apply(0).is_ok()
     }
@@ -187,7 +193,12 @@ impl EvmChain for FakeChain {
             return Err(chain_err("the call would revert"));
         }
         w.calls.push((self.leg, self.me, call.clone()));
-        Ok(Bytes::from((w.calls.len() - 1).to_be_bytes().to_vec()))
+        let index = w.calls.len() - 1;
+        if w.drop_next_refund && matches!(call, EvmCall::Refund(..)) {
+            w.drop_next_refund = false;
+            w.dropped.insert(index);
+        }
+        Ok(Bytes::from(index.to_be_bytes().to_vec()))
     }
 
     async fn replacement(&self, _raw: &Bytes) -> Result<Option<Bytes>, DriverError> {
@@ -196,9 +207,19 @@ impl EvmChain for FakeChain {
 
     async fn broadcast(&self, raw: &Bytes) -> Result<(), DriverError> {
         let index = usize::from_be_bytes(raw.as_ref().try_into().map_err(|_| chain_err("raw"))?);
+        // Its nonce is gone: the node answers "nonce too low", which is not an error
+        if self.world.borrow().dropped.contains(&index) {
+            return Ok(());
+        }
         // A transaction that fails when mined just stays failed (as a reverted transaction would)
         let _ = self.world.borrow_mut().apply(index);
         Ok(())
+    }
+
+    async fn superseded(&self, versions: &[Signed]) -> Result<bool, DriverError> {
+        let w = self.world.borrow();
+        let index = |v: &Signed| usize::from_be_bytes(v.raw.as_ref().try_into().unwrap());
+        Ok(!versions.is_empty() && versions.iter().all(|v| w.dropped.contains(&index(v)) && !w.applied.contains(&index(v))))
     }
 
     async fn funds(&self) -> Result<Funds, DriverError> {
@@ -241,7 +262,15 @@ fn setup() -> Setup {
     let (lsaved, fsaved) = (lsess.saved(DirectTiming::DEFAULT, deadline, 0, 0).unwrap(), fsess.saved(DirectTiming::DEFAULT, deadline, 0, 0).unwrap());
     let transcript = lsaved.transcript;
 
-    let mut world = World { now: START, block: 1, contracts: [Contract::new(offer.leg_a.contract), Contract::new(offer.leg_b.contract)], calls: vec![], applied: Default::default() };
+    let mut world = World {
+        now: START,
+        block: 1,
+        contracts: [Contract::new(offer.leg_a.contract), Contract::new(offer.leg_b.contract)],
+        calls: vec![],
+        applied: Default::default(),
+        dropped: Default::default(),
+        drop_next_refund: false,
+    };
     world.contracts[0].balances.insert(la.address(), U256::from(VALUE_A));
     world.contracts[1].balances.insert(fa.address(), U256::from(VALUE_B));
     let world = Rc::new(RefCell::new(world));
@@ -321,6 +350,21 @@ async fn a_follower_that_never_comes_costs_the_leader_time_not_coin() {
     assert_eq!(balance(&s.world, 0, 1), VALUE_A);
     // ...and not before A's second time limit (1 h + 8 h after the lock)
     assert!(s.world.borrow().now >= START + 9 * 3600);
+}
+
+#[tokio::test]
+async fn a_refund_whose_nonce_another_send_took_is_signed_again() {
+    // The user sent from the wallet the trade signs with just as the refund went out: the refund's
+    // nonce was used by that send, so the kept refund can never be mined. It must be signed anew.
+    let mut s = setup();
+    s.world.borrow_mut().drop_next_refund = true;
+    let (l, _) = run(&mut s, |_| true, |_| false, START + 24 * 3600).await;
+    assert_eq!(l, DirectRole::Leader(LeaderState::Done(DirectOutcome::Refunded)));
+    assert_eq!(balance(&s.world, 0, 1), VALUE_A, "the coin came back");
+    let w = s.world.borrow();
+    let refunds: Vec<usize> = (0..w.calls.len()).filter(|i| matches!(w.calls[*i].2, EvmCall::Refund(..))).collect();
+    assert_eq!(refunds.len(), 2, "the dropped refund and its fresh copy");
+    assert!(w.dropped.contains(&refunds[0]) && w.applied.contains(&refunds[1]));
 }
 
 #[tokio::test]

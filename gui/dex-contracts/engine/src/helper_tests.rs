@@ -156,3 +156,64 @@ fn addresses_as_metamask_shows_them_are_accepted() {
     assert_eq!(a, parse_address("0x4b7c0a922d663ec68bc6d5d5f9fa77e420c28faf").unwrap());
     assert!(parse_address("0x4b7c0a922d663ec68Bc6d5D5f9fa77E420C28FAf").is_err(), "one wrong case is a typo");
 }
+
+#[tokio::test]
+async fn wallet_keys_never_pay_out_or_withdraw() {
+    // The user's own wallet keys: the coins are already in that wallet. Nothing that sends "the
+    // whole account" may run, whatever else the request says.
+    let (dir, _) = trade_dir("wallet-keys");
+    let endpoint = json!({"url": "http://127.0.0.1:1"});
+    let keys = json!({"swapSeedHex": hex::encode([3u8; 32]), "evmKeyHex": hex::encode([4u8; 32]), "walletKeys": true});
+    let tick = json!({"evmRpc": "http://127.0.0.1:1", "mainWallet": endpoint, "swapWallet": endpoint, "swapKeys": keys});
+    let to = json!("0x4b7c0a922d663ec68bc6d5d5f9fa77e420c28faf");
+    for (command, extra) in [
+        ("payout", json!({"tick": tick, "payoutAddress": to})),
+        ("withdraw", json!({"tick": tick, "payoutAddress": to, "chainId": 1})),
+        ("directPayout", json!({"direct": {"rpcs": {"1": "http://127.0.0.1:1"}, "swapKeys": keys}, "payoutAddress": to, "chainId": 1})),
+    ] {
+        let mut req = json!({"schema": REQUEST_SCHEMA, "command": command, "tradeDir": dir});
+        for (k, v) in extra.as_object().unwrap() {
+            req[k] = v.clone();
+        }
+        let v = call(req).await;
+        assert_eq!(v["ok"], false, "{command}: {v}");
+        assert!(v["error"].as_str().unwrap().contains("your own wallet's keys"), "{command}: {v}");
+    }
+    // The same request with a trade account's keys gets as far as before (the trade is not finished)
+    let mut trade_keys = keys.clone();
+    trade_keys["walletKeys"] = json!(false);
+    let mut t = tick.clone();
+    t["swapKeys"] = trade_keys;
+    let v = call(json!({"schema": REQUEST_SCHEMA, "command": "payout", "tradeDir": dir, "tick": t, "payoutAddress": to})).await;
+    assert!(!v["error"].as_str().unwrap().contains("your own wallet's keys"), "{v}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn wallet_keys_trade_solana_from_the_users_solana_wallet() {
+    let endpoint = json!({"url": "http://127.0.0.1:1"});
+    let evm = [0x5au8; 32];
+    let sol = [0x6bu8; 32];
+    let accounts = |keys: Value| {
+        json!({"schema": REQUEST_SCHEMA, "command": "accounts", "tradeDir": "/nonexistent",
+               "tick": {"evmRpc": "http://127.0.0.1:1", "mainWallet": endpoint, "swapWallet": endpoint, "swapKeys": keys}})
+    };
+    // A trade account: its Solana account is made from its EVM key
+    let v = call(accounts(json!({"swapSeedHex": hex::encode([1u8; 32]), "evmKeyHex": hex::encode([0x77u8; 32])}))).await;
+    assert_eq!(v["sol"], crate::sol::to_base58(&crate::sol::account_key(&[0x77u8; 32]).verifying_key().to_bytes()), "{v}");
+    // The user's wallets: the Solana account is their own Solana wallet
+    let v = call(accounts(json!({"swapSeedHex": hex::encode([1u8; 32]), "evmKeyHex": hex::encode(evm), "walletKeys": true, "solKeyHex": hex::encode(sol)}))).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let mine = ed25519_dalek::SigningKey::from_bytes(&sol).verifying_key().to_bytes();
+    assert_eq!(v["sol"], crate::sol::to_base58(&mine));
+    assert_eq!(crate::sol::account_key(&evm).verifying_key().to_bytes(), mine);
+    assert_eq!(v["evm"], PrivateKeySigner::from_bytes(&B256::from(evm)).unwrap().address().to_string());
+    // A Solana wallet key belongs only with wallet keys, and must be 32 bytes
+    for keys in [
+        json!({"swapSeedHex": hex::encode([1u8; 32]), "evmKeyHex": hex::encode([0x5cu8; 32]), "solKeyHex": hex::encode(sol)}),
+        json!({"swapSeedHex": hex::encode([1u8; 32]), "evmKeyHex": hex::encode([0x5du8; 32]), "walletKeys": true, "solKeyHex": "00"}),
+    ] {
+        let v = call(accounts(keys.clone())).await;
+        assert_eq!(v["ok"], false, "accepted {keys}");
+    }
+}

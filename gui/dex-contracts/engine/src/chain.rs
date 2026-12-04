@@ -501,6 +501,27 @@ impl EvmChain for AlloyChain {
         Ok(Some(Bytes::from(envelope.encoded_2718())))
     }
 
+    async fn superseded(&self, versions: &[crate::driver::Signed]) -> Result<bool, DriverError> {
+        let Some(last) = versions.last() else {
+            return Ok(false);
+        };
+        let envelope = TxEnvelope::decode_2718(&mut last.raw.as_ref()).map_err(chain_err)?;
+        let nonce = envelope.nonce();
+        let used = self.reader.get_transaction_count(self.from).block_id(BlockId::latest()).await.map_err(chain_err)?;
+        if used <= nonce {
+            return Ok(false);
+        }
+        // Every version (fee bumps share a nonce; an earlier re-signed one has its own): if any
+        // was mined, the call went through
+        for v in versions {
+            let e = TxEnvelope::decode_2718(&mut v.raw.as_ref()).map_err(chain_err)?;
+            if self.reader.get_transaction_receipt(*e.tx_hash()).await.map_err(chain_err)?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn broadcast(&self, raw: &Bytes) -> Result<(), DriverError> {
         match self.reader.send_raw_transaction(raw).await {
             Ok(_) => Ok(()),

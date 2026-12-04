@@ -285,9 +285,28 @@ pub fn contract_address(program: &Pubkey) -> Address {
     Address::from_slice(&alloy::primitives::keccak256(program)[12..])
 }
 
+/// The user's own Solana wallet key, for requests that carry wallet keys (`SwapKeys::wallet_keys`
+/// with `solKeyHex`): it stands in for the account made from that request's EVM key. The helper
+/// answers one request per process, so this holds for exactly that request.
+static WALLET_ACCOUNT: std::sync::Mutex<Option<(zeroize::Zeroizing<[u8; 32]>, SigningKey)>> = std::sync::Mutex::new(None);
+
+pub fn set_wallet_account(evm_key: &[u8; 32], sol: SigningKey) {
+    if let Ok(mut slot) = WALLET_ACCOUNT.lock() {
+        *slot = Some((zeroize::Zeroizing::new(*evm_key), sol));
+    }
+}
+
 /// This wallet's Solana trade account: an ed25519 key made from the trade account's EVM key, so
-/// the wallet's recovery words restore it and nothing new has to be stored.
+/// the wallet's recovery words restore it and nothing new has to be stored. With wallet keys:
+/// the user's own Solana wallet key given for that EVM key.
 pub fn account_key(evm_key: &[u8; 32]) -> SigningKey {
+    if let Ok(slot) = WALLET_ACCOUNT.lock() {
+        if let Some((k, sol)) = slot.as_ref() {
+            if **k == *evm_key {
+                return sol.clone();
+            }
+        }
+    }
     SigningKey::from_bytes(&monzero_evm_keys::prf(evm_key, &[b"monzero solana trade account v1"]))
 }
 
@@ -1182,6 +1201,9 @@ impl EvmChain for AnyChain {
     }
     async fn replacement(&self, raw: &Bytes) -> Result<Option<Bytes>, DriverError> {
         either!(self, c => c.replacement(raw).await)
+    }
+    async fn superseded(&self, versions: &[crate::driver::Signed]) -> Result<bool, DriverError> {
+        either!(self, c => c.superseded(versions).await)
     }
     async fn broadcast(&self, raw: &Bytes) -> Result<(), DriverError> {
         either!(self, c => c.broadcast(raw).await)

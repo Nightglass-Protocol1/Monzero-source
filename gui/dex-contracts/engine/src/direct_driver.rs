@@ -340,6 +340,8 @@ async fn send<C: EvmChain, J: DirectJournal>(chain: &C, journal: &mut J, kind: &
     let head = chain.head().await?;
     let newest = match record.retained.get(kind).and_then(|v| v.last()) {
         None => Some(chain.sign(&call).await?),
+        // Its nonce was taken by another transaction of the account: sign it again (see EvmChain::superseded)
+        Some(last) if head >= last.block + terms.chain.bump_after_blocks() && chain.superseded(&record.retained[kind]).await? => Some(chain.sign(&call).await?),
         Some(last) if head >= last.block + terms.chain.bump_after_blocks() => chain.replacement(&last.raw).await?,
         Some(_) => None,
     };

@@ -186,9 +186,33 @@ pub struct TickConfig {
 pub struct SwapKeys {
     /// `monzero_evm_keys::swap_seed` of the wallet seed, hex
     pub swap_seed_hex: Zeroizing<String>,
-    /// `monzero_evm_keys::evm_private_key` of the wallet seed for the trade's account, hex
+    /// `monzero_evm_keys::evm_private_key` of the wallet seed for the trade's account, hex.
+    /// With `walletKeys`: the key of the user's own ETH/BNB wallet (Monzero Wallet app).
     pub evm_key_hex: Zeroizing<String>,
+    /// The keys are the user's own wallet's (the Monzero Wallet app's), not a trade account's:
+    /// the trade locks from and pays into that wallet directly. Nothing may then "send the whole
+    /// account" somewhere else, so payout, withdraw and directPayout are refused.
+    #[serde(default)]
+    pub wallet_keys: bool,
+    /// With `walletKeys` only: the user's Solana wallet key (the ed25519 secret, 32 bytes hex).
+    /// Solana trades then sign with that wallet instead of the account made from `evmKeyHex`.
+    #[serde(default)]
+    pub sol_key_hex: Option<Zeroizing<String>>,
 }
+
+impl SwapKeys {
+    pub(crate) fn wallet(keys: &Option<SwapKeys>) -> bool {
+        keys.as_ref().is_some_and(|k| k.wallet_keys)
+    }
+}
+
+/// The request carries the user's own wallet keys (see `SwapKeys::wallet_keys`)
+fn wallet_keys(r: &Request) -> bool {
+    r.tick.as_ref().is_some_and(|t| SwapKeys::wallet(&t.swap_keys)) || r.direct.as_ref().is_some_and(|d| SwapKeys::wallet(&d.swap_keys))
+}
+
+const WALLET_KEYS_NO_PAYOUT: &str =
+    "these are your own wallet's keys: the coins are already in your wallet, so nothing is paid out or withdrawn";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -244,6 +268,9 @@ async fn dispatch(r: Request) -> Result<Value, String> {
     }
     if let Some(mint) = &r.local_sol_usdt_mint {
         crate::sol::set_local_usdt_mint(crate::sol::from_base58(mint).map_err(|e| e.to_string())?);
+    }
+    if wallet_keys(&r) && matches!(r.command, Command::Payout | Command::Withdraw | Command::DirectPayout) {
+        return Err(WALLET_KEYS_NO_PAYOUT.into());
     }
     match r.command {
         Command::Accounts => {
@@ -655,6 +682,14 @@ pub(crate) fn keys_from(
             let seed = bytes32(&k.swap_seed_hex, "swapSeedHex")?;
             let key = bytes32(&k.evm_key_hex, "evmKeyHex")?;
             let signer = alloy::signers::local::PrivateKeySigner::from_bytes(&B256::from(*key)).map_err(|_| "evmKeyHex is not a valid key")?;
+            match (&k.sol_key_hex, k.wallet_keys) {
+                (Some(sol), true) => {
+                    let sol = bytes32(sol, "solKeyHex")?;
+                    crate::sol::set_wallet_account(&key, ed25519_dalek::SigningKey::from_bytes(&sol));
+                }
+                (Some(_), false) => return Err("solKeyHex is only for walletKeys".into()),
+                (None, _) => {}
+            }
             Ok((SwapSeed::from_bytes(*seed), signer))
         }
         (None, Some(hex_seed), Some(index)) => {

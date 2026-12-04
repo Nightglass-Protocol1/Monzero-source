@@ -114,6 +114,13 @@ pub trait EvmChain {
     /// The same transaction (same call and nonce) with higher fees, while it is unmined.
     /// None once its nonce is used, or when the fee cap leaves no room for a replacement.
     async fn replacement(&self, raw: &Bytes) -> Result<Option<Bytes>, DriverError>;
+    /// The account's nonce moved past the kept call, and none of its kept versions was mined:
+    /// another transaction of the same account took that nonce (the user sent from the wallet a
+    /// trade signs with), so the kept call can never be mined and must be signed anew. Chains
+    /// without nonces (Solana) never answer yes.
+    async fn superseded(&self, _versions: &[Signed]) -> Result<bool, DriverError> {
+        Ok(false)
+    }
     /// Broadcast a signed transaction; already known or mined is not an error.
     async fn broadcast(&self, raw: &Bytes) -> Result<(), DriverError>;
     /// Our account's balance and the current maximum fee per gas (wei)
@@ -542,6 +549,11 @@ impl<C: EvmChain, X: XmzSide, J: Journal> Driver<C, X, J> {
         let head = self.chain.head().await?;
         let newest = match record.retained.get(kind).and_then(|v| v.last()) {
             None => Some(self.chain.sign(&call).await?),
+            // Its nonce was taken by another transaction: sign it again (a fresh nonce); the
+            // contract refuses a second copy of a call that did go through (the estimate fails)
+            Some(last) if head >= last.block + self.trade.terms.chain.bump_after_blocks() && self.chain.superseded(&record.retained[kind]).await? => {
+                Some(self.chain.sign(&call).await?)
+            }
             Some(last) if head >= last.block + self.trade.terms.chain.bump_after_blocks() => self.chain.replacement(&last.raw).await?,
             Some(_) => None,
         };
