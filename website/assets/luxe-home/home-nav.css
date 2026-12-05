@@ -1,0 +1,5 @@
+/* The landing page uses the shared site header (site-nav.css) with its own palette. */
+.site-header { --bg: #02070c; --surface: #09151c; --surface-raised: #0c1a20; --line: rgba(193, 236, 239, .11); --ink: #f1f8f8; --muted: #b0c1c0; --accent: #3fdfe8; --accent-rgb: 63, 223, 232; --mint: #76fcf2; --sans: 'DM Sans', Arial, sans-serif; backdrop-filter: none !important; }
+.site-header .brand span { font-family: 'Space Grotesk', Arial, sans-serif !important; }
+@media (min-width: 1340px) { .site-header { width: min(1220px, 100% - 88px) !important; } }
+@media (max-width: 1339px) { .site-header { width: calc(100% - 38px) !important; } }

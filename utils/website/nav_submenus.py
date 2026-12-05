@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 WEBSITE = Path(__file__).resolve().parents[2] / "website"
-REVISION = "20261026-brand"
+REVISION = "20261205-wallet"
 HEADER = re.compile(r'<header\b(?=[^>]*\bclass="[^"]*\bsite-header\b[^"]*")[^>]*>.*?</header>', re.S)
 
 
@@ -53,7 +53,7 @@ def render_header(config, path):
             '<img class="brand-mark brand-coin" src="/assets/monzero-emblem-20261026-96.webp" alt="" width="32" height="32"><span>MONZERO</span></a>'
             '<button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>'
             '<nav id="site-nav" aria-label="Primary navigation">' + render_navigation(config, path) + '</nav>'
-            '<a class="header-cta" href="/#get-started">Get started</a></header>')
+            '<a class="header-cta header-wallet" href="/wallet/"><span class="wallet-dot" aria-hidden="true"></span>Wallet</a></header>')
 
 
 def shared_shell(text):
@@ -74,7 +74,8 @@ def shared_shell(text):
     text = re.sub(r'<main\b(?=[^>]*\bid="main")(?![^>]*\btabindex=)', '<main tabindex="-1"', text, count=1)
     text = re.sub(r'<noscript>\s*<link[^>]*href="/no-script\.css[^\"]*"[^>]*>\s*</noscript>\s*', '', text)
     text = re.sub(r'<link[^>]*href="/site-shell\.css[^\"]*"[^>]*>\s*', '', text)
-    text = re.sub(r'(href="[^\"]+\.css)(?:\?[^\"]*)?(")', rf'\1?v={REVISION}\2', text)
+    # Only the shared files follow REVISION; page and feature stylesheets keep their own cache keys.
+    text = re.sub(r'(href="/(?:site-nav|site-shell|no-script)\.css)(?:\?[^\"]*)?(")', rf'\1?v={REVISION}\2', text)
     text = re.sub(r'(src="[^\"]*site-nav\.js)(?:\?[^\"]*)?(")', rf'\1?v={REVISION}\2', text)
     styles = f'<link rel="stylesheet" href="/site-shell.css?v={REVISION}"><noscript><link rel="stylesheet" href="/no-script.css?v={REVISION}"></noscript>'
     return text.replace('</head>', styles + '</head>', 1)
@@ -87,10 +88,12 @@ def main():
     for file in sorted(WEBSITE.rglob('*.html')):
         text = file.read_text(encoding='utf-8')
         match = HEADER.search(text)
-        if not match or 'aria-label="Primary navigation"' not in match[0]:
+        if not match or ('aria-label="Primary navigation"' not in match[0] and match[0] != '<header class="site-header"></header>'):
             continue
         new = text[:match.start()] + render_header(config, page_path(file)) + text[match.end():]
-        new = shared_shell(new)
+        # The landing page keeps its own stylesheet; it only shares the header.
+        if file != WEBSITE / 'index.html':
+            new = shared_shell(new)
         if new != text:
             stale.append(file.relative_to(WEBSITE).as_posix())
             if not check:

@@ -25,5 +25,5 @@ function siteHeader(string $current): string {
     }
     return '<header class="site-header"><a class="brand" href="/" aria-label="Monzero home"><img class="brand-mark brand-coin" src="/assets/monzero-emblem-20261026-96.webp" alt="" width="32" height="32"><span>MONZERO</span></a>'
         . '<button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button><nav id="site-nav" aria-label="Primary navigation">' . $nav . '</nav>'
-        . '<a class="header-cta" href="/#get-started">Get started</a></header>';
+        . '<a class="header-cta header-wallet" href="/wallet/"><span class="wallet-dot" aria-hidden="true"></span>Wallet</a></header>';
 }
