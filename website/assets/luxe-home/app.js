@@ -16,23 +16,26 @@
     menuButton.setAttribute('aria-label', 'Open menu');
     menuButton.innerHTML = icon('menu');
   }
-  menuButton?.addEventListener('click', () => {
-    const open = mobileMenu.hidden;
-    mobileMenu.hidden = !open;
-    menuButton.setAttribute('aria-expanded', String(open));
-    menuButton.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
-    menuButton.innerHTML = icon(open ? 'close' : 'menu');
-  });
-  $$('a', mobileMenu).forEach(a => a.addEventListener('click', closeMenu));
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !mobileMenu.hidden) { closeMenu(); menuButton.focus(); }
-  });
-  document.addEventListener('click', event => {
-    if (!mobileMenu.hidden && !event.composedPath().includes($('.site-header'))) closeMenu();
-  });
-  window.addEventListener('resize', () => {
-    if (window.innerWidth > 1020 && !mobileMenu.hidden) closeMenu();
-  }, { passive: true });
+  // The shared site header (site-nav.js) now drives the menu; keep this only for pages with the old one.
+  if (menuButton && mobileMenu) {
+    menuButton?.addEventListener('click', () => {
+      const open = mobileMenu.hidden;
+      mobileMenu.hidden = !open;
+      menuButton.setAttribute('aria-expanded', String(open));
+      menuButton.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+      menuButton.innerHTML = icon(open ? 'close' : 'menu');
+    });
+    $$('a', mobileMenu).forEach(a => a.addEventListener('click', closeMenu));
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !mobileMenu.hidden) { closeMenu(); menuButton.focus(); }
+    });
+    document.addEventListener('click', event => {
+      if (!mobileMenu.hidden && !event.composedPath().includes($('.site-header'))) closeMenu();
+    });
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 1020 && !mobileMenu.hidden) closeMenu();
+    }, { passive: true });
+  }
   $('#current-year').textContent = String(new Date().getFullYear());
 
   // A signature zero-field, not a template 'matrix rain': translucent, bidirectional 0 streams.
