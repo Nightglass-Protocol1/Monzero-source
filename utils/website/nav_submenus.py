@@ -48,6 +48,21 @@ def render_navigation(config, path):
     return ''.join(out)
 
 
+PLATFORM_NAV = re.compile(r'<!-- platform-nav -->.*?<!-- /platform-nav -->', re.S)
+
+
+def render_platform_nav(config, path):
+    """The row of platforms shown on every wallet and download page."""
+    items = []
+    for href, name, sub, icon in config["platforms"]:
+        here = ' aria-current="page"' if href == path else ''
+        key = re.sub(r"[^a-z]+", "-", name.lower()).strip("-")
+        items.append(f'<li class="pn-{key}"><a href="{html.escape(href, quote=True)}"{here}><span class="pn-icon">{config["platform_icons"][icon]}</span>'
+                     f'<span class="pn-text"><span class="pn-name">{html.escape(name)}</span><span class="pn-sub">{html.escape(sub)}</span></span></a></li>')
+    return ('<!-- platform-nav --><nav class="platform-nav" aria-label="Choose your platform"><ul>' + ''.join(items) +
+            '</ul></nav><!-- /platform-nav -->')
+
+
 def render_header(config, path):
     return ('<header class="site-header"><a class="brand" href="/" aria-label="Monzero home">'
             '<img class="brand-mark brand-coin" src="/assets/monzero-emblem-20261026-96.webp" alt="" width="32" height="32"><span>MONZERO</span></a>'
@@ -91,6 +106,7 @@ def main():
         if not match or ('aria-label="Primary navigation"' not in match[0] and match[0] != '<header class="site-header"></header>'):
             continue
         new = text[:match.start()] + render_header(config, page_path(file)) + text[match.end():]
+        new = PLATFORM_NAV.sub(lambda _: render_platform_nav(config, page_path(file)), new)
         # The landing page keeps its own stylesheet; it only shares the header.
         if file != WEBSITE / 'index.html':
             new = shared_shell(new)

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://monzero.org/</loc></url>
+  <url><loc>https://monzero.org/advent/</loc></url>
+  <url><loc>https://monzero.org/airdrop/</loc></url>
   <url><loc>https://monzero.org/app/</loc></url>
   <url><loc>https://monzero.org/app/creators/</loc></url>
   <url><loc>https://monzero.org/community/</loc></url>
@@ -9,14 +11,23 @@
   <url><loc>https://monzero.org/developers/</loc></url>
   <url><loc>https://monzero.org/developers/api/</loc></url>
   <url><loc>https://monzero.org/developers/payments/</loc></url>
+  <url><loc>https://monzero.org/dex/</loc></url>
+  <url><loc>https://monzero.org/dex/recovery/</loc></url>
   <url><loc>https://monzero.org/download/</loc></url>
+  <url><loc>https://monzero.org/download/android/</loc></url>
   <url><loc>https://monzero.org/download/archive/</loc></url>
+  <url><loc>https://monzero.org/download/box/</loc></url>
+  <url><loc>https://monzero.org/download/linux/</loc></url>
+  <url><loc>https://monzero.org/download/macos/</loc></url>
+  <url><loc>https://monzero.org/download/source/</loc></url>
+  <url><loc>https://monzero.org/download/windows/</loc></url>
   <url><loc>https://monzero.org/ecosystem/</loc></url>
   <url><loc>https://monzero.org/exchanges/</loc></url>
   <url><loc>https://monzero.org/explorer/</loc></url>
   <url><loc>https://monzero.org/faucet/</loc></url>
   <url><loc>https://monzero.org/founder/</loc></url>
   <url><loc>https://monzero.org/fund/</loc></url>
+  <url><loc>https://monzero.org/marketing/</loc></url>
   <url><loc>https://monzero.org/markets/</loc></url>
   <url><loc>https://monzero.org/mining/</loc></url>
   <url><loc>https://monzero.org/mining/benchmarks/</loc></url>
@@ -26,6 +37,7 @@
   <url><loc>https://monzero.org/network/</loc></url>
   <url><loc>https://monzero.org/network/nodes/</loc></url>
   <url><loc>https://monzero.org/news/</loc></url>
+  <url><loc>https://monzero.org/objectives/</loc></url>
   <url><loc>https://monzero.org/payments/request/</loc></url>
   <url><loc>https://monzero.org/press/</loc></url>
   <url><loc>https://monzero.org/privacy/</loc></url>
@@ -36,11 +48,6 @@
   <url><loc>https://monzero.org/swaps/</loc></url>
   <url><loc>https://monzero.org/terms/</loc></url>
   <url><loc>https://monzero.org/upgrade/</loc></url>
+  <url><loc>https://monzero.org/wallet/</loc></url>
   <url><loc>https://monzero.org/wallets/</loc></url>
-  <url><loc>https://monzero.org/dex/</loc></url>
-  <url><loc>https://monzero.org/dex/recovery/</loc></url>
-  <url><loc>https://monzero.org/airdrop/</loc></url>
-  <url><loc>https://monzero.org/objectives/</loc></url>
-  <url><loc>https://monzero.org/marketing/</loc></url>
-  <url><loc>https://monzero.org/mining/benchmarks/submission.html</loc></url>
 </urlset>
