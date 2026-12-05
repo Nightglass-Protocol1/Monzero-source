@@ -54,9 +54,19 @@ if ($action === 'config') {
         'full' => $b['pool'] > 0 && $b['committed'] >= $b['pool'], 'participants' => adParticipantCount(),
         'starts_at' => $cfg['starts_at'], 'ends_at' => $cfg['ends_at'],
         'telegram' => $cfg['telegram'], 'x' => $cfg['x'], 'instagram' => $cfg['instagram'],
-        'rewards' => $rewards]);
+        'rewards' => $rewards, 'promo_bonus_pct' => $cfg['promo_bonus_pct'], 'ref_bonus_pct' => $cfg['ref_bonus_pct'],
+        'ref_visit_pool_xmz' => $cfg['ref_visit_pool_xmz'], 'fund_address' => $cfg['fund_address']]);
 }
 if ($action === 'leaderboard') out(200, ['leaderboard' => adLeaderboard(20)]);
+if ($action === 'fund') out(200, adFund());
+// Referral programme: count a first visit through someone's link, and find the link for an address.
+if ($action === 'ref_visit' && $method === 'POST') {
+    out(200, ['counted' => adRefVisit(str_param(body(), 'ref', 8), adClientHash())]);
+}
+if ($action === 'ref_link') {
+    $code = adRefCodeFor(str_param($_GET, 'address', 120));
+    out(200, ['joined' => $code !== null, 'ref_code' => $code]);
+}
 
 if (!$live) out(503, ['error' => 'The airdrop is not open right now.']);
 

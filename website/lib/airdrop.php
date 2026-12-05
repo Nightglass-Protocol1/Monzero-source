@@ -23,6 +23,7 @@ function adLoadConfig(): array {
     $c = is_file($path) && !is_link($path) ? (static fn() => require $path)() : [];
     if (!is_array($c)) $c = [];
     $int = fn($k, $d) => isset($c[$k]) && is_int($c[$k]) ? $c[$k] : $d;
+    $pct = fn($v, $d) => is_numeric($v) && $v >= 0 && $v <= 100 ? (float)$v : $d;
     // The auto-renew cron (airdrop-topup.sh) writes the live budget here so it tracks the fee.
     $poolFile = adPrivateDir() . '/airdrop-pool.txt';
     $override = is_file($poolFile) ? trim((string)@file_get_contents($poolFile, false, null, 0, 64)) : '';
@@ -51,6 +52,14 @@ function adLoadConfig(): array {
         'telegram'     => is_string($c['telegram'] ?? null) ? $c['telegram'] : '@MonzeroOfficial',
         'x'            => is_string($c['x'] ?? null) ? $c['x'] : 'MonzeroXMZ',
         'instagram'    => is_string($c['instagram'] ?? null) ? $c['instagram'] : 'monzeroxmz',
+        // Referral programme: a referred participant earns promo_bonus_pct on top of their tasks, and
+        // the referrer earns ref_bonus_pct of each verified referee's tasks (inside referral_cap).
+        'promo_bonus_pct' => $pct($c['promo_bonus_pct'] ?? null, 10.0),
+        'ref_bonus_pct'   => $pct($c['ref_bonus_pct'] ?? null, 5.0),
+        // XMZ shared between referrers in proportion to the unique visitors their link brought (0 = off).
+        'ref_visit_pool_xmz' => isset($c['ref_visit_pool_xmz']) && is_numeric($c['ref_visit_pool_xmz']) ? max(0.0, (float)$c['ref_visit_pool_xmz']) : 0.0,
+        // Public address anyone can donate or mine to; its balance is shown on the airdrop page.
+        'fund_address' => is_string($c['fund_address'] ?? null) ? trim($c['fund_address']) : '',
     ];
 }
 
@@ -70,7 +79,7 @@ function adLive(?int $now = null): bool { return adClosedReason($now) === null; 
 // core tasks sum to 22.5 XMZ (per-person task cap 25); referrals pay 0.5 XMZ each, capped at 12.5.
 function adRewardXmz(string $task): float {
     $defaults = ['wallet' => 1, 'telegram' => 1, 'mining' => 6, 'forum_post' => 2.5, 'forum_active' => 5,
-        'run_node' => 4, 'share_x' => 1.5, 'share_instagram' => 1.5, 'referral' => 0.5];
+        'run_node' => 4, 'share_x' => 1.5, 'share_instagram' => 1.5, 'x_tag_friend' => 1, 'x_tag_exchange' => 1, 'referral' => 0.5];
     $v = adConfig()['rewards'][$task] ?? ($defaults[$task] ?? 0);
     return is_numeric($v) && $v >= 0 && $v <= 10000 ? (float)$v : (float)($defaults[$task] ?? 0);
 }
@@ -219,6 +228,13 @@ function adDb(): PDO {
             INSERT OR IGNORE INTO participant_seen (participant_id, kind, hash, first_at, last_at)
                 SELECT id, 'ip', ip_hash, created_at, created_at FROM participants WHERE ip_hash IS NOT NULL AND ip_hash != '';
             PRAGMA user_version = 8;");
+    }
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 9) {
+        // ref_visits: one row per (referral code, visitor network) the first time a visitor arrives
+        // through a referral link. Keyed hash only, never a raw IP.
+        $db->exec("CREATE TABLE IF NOT EXISTS ref_visits (ref_code TEXT NOT NULL, ip_hash TEXT NOT NULL, at INTEGER NOT NULL,
+                PRIMARY KEY (ref_code, ip_hash));
+            PRAGMA user_version = 9;");
     }
     return $db;
 }
@@ -410,14 +426,6 @@ function adCheckMining(array $p): bool {
     return adObserveMining((int)$p['id'], $earned, $active);
 }
 
-// A participant counts toward a referrer once they have an auto-verified task (telegram or mining).
-function adReferralPoints(array $p): int {
-    $n = (int)adDb()->query('SELECT COUNT(DISTINCT pr.participant_id) FROM participants c
-        JOIN progress pr ON pr.participant_id = c.id AND pr.task IN (\'telegram\',\'mining\')
-        WHERE c.status = \'active\' AND c.referred_by = ' . adDb()->quote($p['ref_code']))->fetchColumn();
-    return $n * adPoints('referral');
-}
-
 function adStatus(array $p): array {
     $db = adDb();
     adCheckMining($p);                       // refresh mining on every view
@@ -435,14 +443,12 @@ function adStatus(array $p): array {
         if (($rank[$s['status']] ?? 0) >= ($rank[$review[$t]['status']] ?? 0)) $review[$t] = ['status' => $s['status'], 'points' => (int)$s['points']];
     }
     $referrals = (int)$db->query('SELECT COUNT(*) FROM participants WHERE referred_by = ' . $db->quote($p['ref_code']))->fetchColumn();
-    $refPoints = adReferralPoints($p);
     $taskCenti = array_sum($prog) + array_sum(array_map(fn($r) => $r['points'], $review));
     $taskEarned = min(adCapCenti(), $taskCenti);
-    $refCapCenti = (int)round(adConfig()['referral_cap'] * 100);
-    $refEarned = min($refCapCenti, $refPoints);
     $rewards = ['wallet' => adRewardXmz('wallet'), 'telegram' => adRewardXmz('telegram'), 'mining' => adRewardXmz('mining'), 'referral' => adRewardXmz('referral')];
     foreach (adReviewTasks() as $rt) $rewards[$rt] = adRewardXmz($rt);
-    $tot = adTotals((int)$p['id'])[0] ?? ['centi' => 0, 'adj' => 0, 'status' => 'active'];
+    $tot = adTotals((int)$p['id'])[0] ?? ['centi' => 0, 'adj' => 0, 'status' => 'active', 'promo' => 0, 'refs' => 0, 'visits' => 0, 'visit_centi' => 0];
+    $refEarned = $tot['refs'];
     return [
         'disqualified' => $tot['status'] !== 'active',
         'adjustment' => $tot['adj'] / 100,
@@ -459,13 +465,19 @@ function adStatus(array $p): array {
         'cap' => adConfig()['per_person_cap'],
         'referral_earned' => $refEarned / 100,
         'referral_cap' => adConfig()['referral_cap'],
+        'referred' => (string)($p['referred_by'] ?? '') !== '',
+        'promo_bonus' => $tot['promo'] / 100,
+        'promo_bonus_pct' => adConfig()['promo_bonus_pct'],
+        'ref_bonus_pct' => adConfig()['ref_bonus_pct'],
+        'ref_visits' => $tot['visits'],
+        'visit_earned' => $tot['visit_centi'] / 100,
         'earned' => $tot['centi'] / 100,
         'mining_days' => adMiningDays((int)$p['id']),
         'mining_days_required' => adConfig()['mining_days_required'],
     ];
 }
 
-function adReviewTasks(): array { return ['share_x', 'share_instagram', 'forum_post', 'forum_active', 'run_node']; }
+function adReviewTasks(): array { return ['share_x', 'x_tag_friend', 'x_tag_exchange', 'share_instagram', 'forum_post', 'forum_active', 'run_node']; }
 
 function adSubmit(array $p, string $task, string $detail): array {
     if (!in_array($task, adReviewTasks(), true)) return ['error' => 'Unknown task.'];
@@ -473,7 +485,7 @@ function adSubmit(array $p, string $task, string $detail): array {
     $detail = trim($detail);
     if ($detail === '') return ['error' => 'Please enter the required detail.'];
     if (strlen($detail) > 400) return ['error' => 'That is too long.'];
-    if ($task === 'share_x') {
+    if (in_array($task, ['share_x', 'x_tag_friend', 'x_tag_exchange'], true)) {
         if (!preg_match('#\Ahttps://(www\.)?(x\.com|twitter\.com)/\S+\z#i', $detail)) return ['error' => 'Paste the full link to your public post on X.'];
     } elseif ($task === 'share_instagram') {
         if (!preg_match('#\Ahttps://(www\.)?instagram\.com/\S+\z#i', $detail)) return ['error' => 'Paste the full link to your public Instagram post.'];
@@ -509,29 +521,88 @@ function adAdminPayouts(): array {
     return $out;
 }
 
-// Every participant's total in centi-XMZ, in one query: tasks (capped) + verified referrals
-// (capped, active referred entries only) + owner adjustments, never below 0. Disqualified = 0.
-// $pid limits it to one participant.
+// Every participant's total in centi-XMZ: tasks (capped) + the referral promo bonus + referrals
+// (flat reward per verified referee plus a share of their tasks, capped together) + a share of the
+// referral-visit pool + owner adjustments, never below 0. Disqualified = 0. $pid limits the result
+// to one participant (everything is still computed, since referral shares depend on others).
 function adTotals(?int $pid = null): array {
     $db = adDb();
-    $q = $db->prepare("SELECT p.id, p.address, p.status,
+    $cfg = adConfig();
+    $rows = $db->query("SELECT p.id, p.address, p.status, p.ref_code, p.referred_by,
         COALESCE((SELECT SUM(points) FROM progress WHERE participant_id = p.id), 0)
         + COALESCE((SELECT SUM(points) FROM submissions WHERE participant_id = p.id AND status = 'approved'), 0) AS base,
-        (SELECT COUNT(*) FROM participants c WHERE c.referred_by = p.ref_code AND c.status = 'active'
-            AND EXISTS (SELECT 1 FROM progress pr WHERE pr.participant_id = c.id AND pr.task IN ('telegram','mining'))) AS refs,
+        EXISTS (SELECT 1 FROM progress pr WHERE pr.participant_id = p.id AND pr.task IN ('telegram','mining')) AS verified,
+        (SELECT COUNT(*) FROM ref_visits v WHERE v.ref_code = p.ref_code) AS visits,
         COALESCE((SELECT SUM(centi) FROM adjustments WHERE participant_id = p.id), 0) AS adj
-        FROM participants p" . ($pid !== null ? ' WHERE p.id = ?' : ''));
-    $q->execute($pid !== null ? [$pid] : []);
+        FROM participants p")->fetchAll();
     $cap = adCapCenti();
-    $refCap = (int)round(adConfig()['referral_cap'] * 100);
-    $out = [];
-    foreach ($q->fetchAll() as $r) {
-        $tasks = min($cap, (int)$r['base']); $refs = min($refCap, (int)$r['refs'] * adPoints('referral'));
-        $centi = $r['status'] === 'active' ? max(0, $tasks + $refs + (int)$r['adj']) : 0;
-        $out[] = ['id' => (int)$r['id'], 'address' => $r['address'], 'status' => $r['status'], 'tasks' => $tasks, 'refs' => $refs,
-            'referred_verified' => (int)$r['refs'], 'adj' => (int)$r['adj'], 'centi' => $centi];
+    $refCap = (int)round($cfg['referral_cap'] * 100);
+    $codes = [];
+    foreach ($rows as $r) $codes[$r['ref_code']] = $r['status'] === 'active';
+    // What each referrer collects from its verified, active referees.
+    $refCount = []; $refShare = [];
+    foreach ($rows as $r) {
+        $by = (string)$r['referred_by'];
+        if ($by === '' || $r['status'] !== 'active' || !$r['verified']) continue;
+        $refCount[$by] = ($refCount[$by] ?? 0) + 1;
+        $refShare[$by] = ($refShare[$by] ?? 0) + (int)floor(min($cap, (int)$r['base']) * $cfg['ref_bonus_pct'] / 100);
     }
+    // Referral-visit pool, split by unique visitors among active entries.
+    $visitPool = (int)round($cfg['ref_visit_pool_xmz'] * 100);
+    $visitTotal = 0;
+    foreach ($rows as $r) if ($r['status'] === 'active') $visitTotal += (int)$r['visits'];
+    $out = [];
+    foreach ($rows as $r) {
+        $tasks = min($cap, (int)$r['base']);
+        $referred = (string)$r['referred_by'] !== '' && isset($codes[$r['referred_by']]);
+        $promo = $referred ? (int)floor($tasks * $cfg['promo_bonus_pct'] / 100) : 0;
+        $code = $r['ref_code'];
+        $refs = min($refCap, ($refCount[$code] ?? 0) * adPoints('referral') + ($refShare[$code] ?? 0));
+        $visitCenti = $visitPool > 0 && $visitTotal > 0 && $r['status'] === 'active' ? (int)floor($visitPool * (int)$r['visits'] / $visitTotal) : 0;
+        $centi = $r['status'] === 'active' ? max(0, $tasks + $promo + $refs + $visitCenti + (int)$r['adj']) : 0;
+        $out[] = ['id' => (int)$r['id'], 'address' => $r['address'], 'status' => $r['status'], 'tasks' => $tasks, 'promo' => $promo, 'refs' => $refs,
+            'referred_verified' => $refCount[$code] ?? 0, 'visits' => (int)$r['visits'], 'visit_centi' => $visitCenti,
+            'adj' => (int)$r['adj'], 'centi' => $centi];
+    }
+    if ($pid !== null) $out = array_values(array_filter($out, fn($t) => $t['id'] === $pid));
     return $out;
+}
+
+// A visitor arrived through a referral link. Counted once per (code, network); a referrer's own
+// networks never count. Returns true when it was a new, counted visit.
+function adRefVisit(string $ref, string $ipHash): bool {
+    if ($ipHash === '' || !preg_match('/\A[A-Za-z0-9]{8}\z/', $ref)) return false;
+    $db = adDb();
+    $p = $db->prepare("SELECT id FROM participants WHERE ref_code = ? AND status = 'active'");
+    $p->execute([$ref]);
+    $pid = $p->fetchColumn();
+    if ($pid === false) return false;
+    $own = $db->prepare("SELECT 1 FROM participant_seen WHERE participant_id = ? AND kind = 'ip' AND hash = ?");
+    $own->execute([$pid, $ipHash]);
+    if ($own->fetchColumn()) return false;
+    $ins = $db->prepare('INSERT OR IGNORE INTO ref_visits (ref_code, ip_hash, at) VALUES (?, ?, ?)');
+    $ins->execute([$ref, $ipHash, time()]);
+    return $ins->rowCount() > 0;
+}
+
+// The referral code for a joined address (to build its link), or null.
+function adRefCodeFor(string $rawAddress): ?string {
+    $parsed = xmzParseAddress($rawAddress);
+    if (isset($parsed['error'])) return null;
+    $s = adDb()->prepare("SELECT ref_code FROM participants WHERE address = ? AND status = 'active'");
+    $s->execute([$parsed['address']]);
+    $c = $s->fetchColumn();
+    return $c === false ? null : (string)$c;
+}
+
+// Public fund: the address from the config and its last reported balance (from the tick).
+function adFund(): array {
+    $s = adDb()->prepare('SELECT value FROM meta WHERE key = ?');
+    $s->execute(['fund_balance']);
+    $v = json_decode((string)$s->fetchColumn(), true);
+    return ['address' => adConfig()['fund_address'],
+        'balance_xmz' => is_array($v) && is_int($v['atomic'] ?? null) ? $v['atomic'] / 1e11 : null,
+        'updated_at' => is_array($v) && is_int($v['at'] ?? null) ? $v['at'] : null];
 }
 
 // Earned (unscaled) per participant, largest first.
@@ -626,6 +697,10 @@ function adTick(array $payload, ?int $now = null): array {
         } catch (Throwable $e) { $db->rollBack(); throw $e; }
     }
     $dupes = adEnforceAll();
+    $fund = $payload['fund_balance_atomic'] ?? null;
+    if (is_int($fund) && $fund >= 0)
+        $db->prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+            ->execute(['fund_balance', json_encode(['atomic' => $fund, 'at' => $now])]);
     $cfg = adConfig();
     $pool = $cfg['pool_xmz'];
     $fee = $payload['fee_atomic'] ?? null;

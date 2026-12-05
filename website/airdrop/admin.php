@@ -59,7 +59,7 @@ $TASKS = [
     'wallet' => ['Wallet', 'Unlocks with Telegram or mining'], 'telegram' => ['Telegram', 'Verified by the bot'],
     'mining' => ['Mining', 'Seen mining on enough days'], 'forum_post' => ['Forum post', 'Check it is a genuine first post on the board'],
     'forum_active' => ['Forum regular', 'Check 5+ real posts over a week, no spam'], 'run_node' => ['Run a node', 'Check the node answers on the given host/port'],
-    'share_x' => ['Share on X', 'Check the post is public and is about Monzero'], 'share_instagram' => ['Share on Instagram', 'Check the post is public and is about Monzero'],
+    'share_x' => ['Share on X', 'Check the post is public and is about Monzero'], 'x_tag_friend' => ['X: tag a friend', 'Public post with the airdrop link that tags another account'], 'x_tag_exchange' => ['X: tag an exchange', 'Public post with the airdrop link that tags an exchange account'], 'share_instagram' => ['Share on Instagram', 'Check the post is public and is about Monzero'],
 ];
 $ago = function (int $t): string {
     $d = max(0, time() - $t);

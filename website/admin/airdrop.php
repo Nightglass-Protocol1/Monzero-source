@@ -12,7 +12,7 @@ const AIRDROP_ADMIN_MESSAGES = [
     'ad-activated' => 'Moderator reactivated.', 'ad-removed' => 'Moderator removed.', 'ad-overridden' => 'Decision changed.',
     'ad-p-saved' => 'Saved.', 'ad-q-done' => 'Decision saved.', 'ad-q-gone' => 'Someone already reviewed that one.', 'ad-p-disqualified' => 'Entry disqualified: it earns nothing and cannot submit work.', 'ad-p-reinstated' => 'Entry reinstated.',
 ];
-const AIRDROP_TASK_LABELS = ['share_x' => 'Share on X', 'share_instagram' => 'Share on Instagram', 'forum_post' => 'Forum post',
+const AIRDROP_TASK_LABELS = ['share_x' => 'Share on X', 'x_tag_friend' => 'X: tag a friend', 'x_tag_exchange' => 'X: tag an exchange', 'share_instagram' => 'Share on Instagram', 'forum_post' => 'Forum post',
     'forum_active' => 'Forum regular', 'run_node' => 'Run a node'];
 
 function airdropAdminCsrf(array $user): string { return '<input type="hidden" name="csrf" value="' . adminH($user['csrf']) . '">'; }
@@ -358,7 +358,7 @@ function airdropQueueSection(array $user): string {
     $counts = adPendingCounts();
     $chips = '<div class="adr-chips"><a class="adr-chip' . ($show === 'organic' ? ' on' : '') . '" href="/admin/?view=airdrop&amp;tab=queue">No referral code <span>' . $counts['organic'] . '</span></a>'
         . '<a class="adr-chip' . ($show === 'all' ? ' on' : '') . '" href="/admin/?view=airdrop&amp;tab=queue&amp;show=all">Everyone <span>' . $counts['all'] . '</span></a></div>';
-    $hints = ['share_x' => 'Public post, about Monzero, not deleted, not a bot account', 'share_instagram' => 'Public post about Monzero',
+    $hints = ['share_x' => 'Public post, about Monzero, not deleted, not a bot account', 'x_tag_friend' => 'Public post with the airdrop link that tags a real account', 'x_tag_exchange' => 'Public post with the airdrop link that tags an exchange', 'share_instagram' => 'Public post about Monzero',
         'forum_post' => 'A genuine first post on the Monzero board under that username', 'forum_active' => '5+ real posts over a week, no spam',
         'run_node' => 'The node answers on that host/port and is not an official seed'];
     $cards = '';

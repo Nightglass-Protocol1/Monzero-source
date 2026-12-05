@@ -9,6 +9,9 @@
      python3 airdrop_payout.py --csv monzero-airdrop-payouts.csv --wallet-rpc http://127.0.0.1:18090 --rpc-login user:pass
 4. Pay:  add --send  (asks you to type the total to confirm).
 
+5. After paying, publish a report for the airdrop page (no addresses, only dates, totals and
+   transaction IDs):  --public-report website/airdrop/payouts.json  (then deploy that file).
+
 Safety:
 - The ledger (default airdrop-payout-ledger.jsonl next to the CSV) records every batch before and
   after it is sent. Re-running pays only what is still owed (CSV amount minus what was already
@@ -156,9 +159,28 @@ def send_batch(wallet, ledger, items):
     return items, []
 
 
+def public_report(batches):
+    """What the airdrop page shows about past payouts: per UTC day, the total, how many were paid and
+    the transaction IDs. Addresses are left out."""
+    days = {}
+    for b in batches.values():
+        if b.get("state") != "sent":
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(b.get("at", 0)))
+        d = days.setdefault(day, {"date": day, "atomic": 0, "addresses": set(), "tx_hashes": []})
+        d["atomic"] += sum(amt for _, amt in b["items"])
+        d["addresses"].update(a for a, _ in b["items"])
+        if b.get("tx_hash"):
+            d["tx_hashes"].append(b["tx_hash"])
+    rounds = [{"date": d["date"], "xmz": d["atomic"] / ATOMIC, "recipients": len(d["addresses"]), "tx_hashes": d["tx_hashes"]}
+              for d in sorted(days.values(), key=lambda d: d["date"], reverse=True)]
+    return {"updated_at": int(time.time()), "total_xmz": sum(r["xmz"] for r in rounds), "rounds": rounds}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv", required=True)
+    ap.add_argument("--csv")
+    ap.add_argument("--public-report", metavar="FILE", help="write the public payout report (JSON) from the ledger and stop")
     ap.add_argument("--wallet-rpc", default="http://127.0.0.1:18090")
     ap.add_argument("--rpc-login", help="user:pass for monzero-wallet-rpc --rpc-login")
     ap.add_argument("--ledger", help="default: airdrop-payout-ledger.jsonl next to the CSV")
@@ -167,7 +189,14 @@ def main():
     ap.add_argument("--resolve", action="append", default=[], metavar="BATCH=sent:TXHASH|failed")
     args = ap.parse_args()
 
+    if not args.csv and not (args.public_report and args.ledger):
+        sys.exit("!! --csv is required (or --public-report FILE with --ledger)")
     ledger = Path(args.ledger) if args.ledger else Path(args.csv).resolve().with_name("airdrop-payout-ledger.jsonl")
+    if args.public_report:
+        rep = public_report(read_ledger(ledger))
+        Path(args.public_report).write_text(json.dumps(rep, indent=1) + "\n", encoding="utf-8")
+        print(f"wrote {args.public_report}: {len(rep['rounds'])} payout day(s), {rep['total_xmz']:g} XMZ")
+        return
     for r in args.resolve:
         m = re.fullmatch(r"([0-9a-f]{12})=(sent:([0-9a-f]{64})|failed)", r)
         if not m:

@@ -9,7 +9,9 @@ Reads the pool database read-only and sends, HMAC-signed:
   fee_atomic  total pool fee collected (the airdrop budget is never renewed above this)
   balances    {address: pending + paid} for every pool address, so the website can count a mining
               day only when an address's earnings actually grow
-Everything sent is already public through https://pool.monzero.org/api/miner.
+  fund_balance_atomic  (only with --fund-wallet-rpc) balance of the public airdrop fund, read from a
+              VIEW-ONLY wallet of the fund address, shown on the airdrop page
+Everything else sent is already public through https://pool.monzero.org/api/miner.
 """
 import argparse, hashlib, hmac, json, secrets, sqlite3, sys, time, urllib.error, urllib.request
 from pathlib import Path
@@ -46,14 +48,28 @@ def push(site_url, secret, payload, timeout=60):
             return e.code, {}
 
 
+def fund_balance(url, timeout=20):
+    """Total balance (atomic units) of the fund wallet; it must be view-only, it is never asked to send."""
+    body = json.dumps({"jsonrpc": "2.0", "id": "0", "method": "get_balance", "params": {"account_index": 0}}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return int(json.loads(r.read())["result"]["balance"])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--secret-file", required=True)
     ap.add_argument("--db", default="/var/lib/xmzpool/pool.sqlite")
     ap.add_argument("--site-url", default="https://monzero.org")
+    ap.add_argument("--fund-wallet-rpc", help="monzero-wallet-rpc of a VIEW-ONLY fund wallet, e.g. http://127.0.0.1:18095/json_rpc")
     args = ap.parse_args()
     secret = Path(args.secret_file).read_text(encoding="utf-8").strip()
     payload = read_pool(args.db)
+    if args.fund_wallet_rpc:
+        try:
+            payload["fund_balance_atomic"] = fund_balance(args.fund_wallet_rpc)
+        except (OSError, ValueError, KeyError) as e:     # the tick itself must still go out
+            print(f"fund balance unavailable: {e}", file=sys.stderr)
     code, reply = push(args.site_url, secret, payload)
     if code != 200:
         sys.exit(f"airdrop tick refused: HTTP {code} {reply}")
