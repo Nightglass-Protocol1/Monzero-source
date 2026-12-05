@@ -111,3 +111,15 @@
 .ref-box .ref-secondary:hover { background: var(--surface-raised); }
 .ref-box .ref-error { margin: 8px 0 0; color: var(--danger, #ff8a9f); font-size: 13px; }
 .ref-box .ref-error:empty { display: none; }
+
+/* Links: no underline by default (buttons, cards, menus, footers); underlined only inside running
+   text, where colour alone would not show them. Low specificity so page styles still win. */
+:where(a) { text-decoration: none; }
+:where(p, li, dd, td, blockquote, figcaption) > :where(a:not([class])),
+:where(p, li, dd, td) > :where(strong, em, span) > :where(a:not([class])) {
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+:where(nav, footer, header) :where(a) { text-decoration: none; }
+:where(footer) :where(a):hover, :where(p, li, dd, td) > :where(a:not([class])):hover { text-decoration: underline; text-decoration-color: currentColor; }
+:where(.eyebrow, .dl-kicker) :where(a) { text-decoration: none; }
