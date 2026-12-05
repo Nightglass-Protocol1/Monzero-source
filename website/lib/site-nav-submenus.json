@@ -80,6 +80,14 @@
     "Trade on the DEX"
    ],
    [
+    "/dex/monero/",
+    "Monero DEX"
+   ],
+   [
+    "/dex/stats/",
+    "DEX stats"
+   ],
+   [
     "/markets/",
     "Markets & price"
    ],
