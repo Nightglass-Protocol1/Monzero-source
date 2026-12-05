@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 WEBSITE = Path(__file__).resolve().parents[2] / "website"
-REVISION = "20261205-wallet"
+REVISION = "20261205-ref"
 HEADER = re.compile(r'<header\b(?=[^>]*\bclass="[^"]*\bsite-header\b[^"]*")[^>]*>.*?</header>', re.S)
 
 

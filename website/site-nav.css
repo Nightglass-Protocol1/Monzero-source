@@ -98,3 +98,16 @@
 .site-header .wallet-dot { width: 7px; height: 7px; border-radius: 50%; background: #092820; box-shadow: 0 0 0 2px rgba(9, 40, 32, .25); }
 .site-header .header-wallet[aria-current="page"] { background: var(--mint) !important; }
 @media (prefers-reduced-motion: reduce) { .site-header .header-wallet { transition: none; } }
+
+/* Referral box ([data-ref-block], filled in by site-nav.js) */
+.ref-box { padding: 22px 24px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(140deg, rgba(var(--accent-rgb, 63, 223, 232), .12), transparent 65%), var(--surface); }
+.ref-box .ref-title { margin: 0 0 6px; font-size: 19px; font-weight: 650; color: var(--ink); }
+.ref-box .ref-text { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; }
+.ref-box .ref-form, .ref-box .ref-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.ref-box input { flex: 1 1 260px; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--input, #0d1e27); color: var(--ink); font: 13px/1.4 var(--mono, ui-monospace, monospace); }
+.ref-box .ref-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 18px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent); color: #092820; font: 600 14px/1 var(--sans); text-decoration: none; cursor: pointer; }
+.ref-box .ref-btn:hover { background: var(--mint); }
+.ref-box .ref-secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+.ref-box .ref-secondary:hover { background: var(--surface-raised); }
+.ref-box .ref-error { margin: 8px 0 0; color: var(--danger, #ff8a9f); font-size: 13px; }
+.ref-box .ref-error:empty { display: none; }

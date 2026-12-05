@@ -5,6 +5,16 @@ const TOKEN_KEY = "monzero_airdrop_token";
 const REF_KEY = "monzero_airdrop_ref";
 const DEVICE_KEY = "monzero_airdrop_device";   // random, stays when switching address: one entry per person
 const $ = (id) => document.getElementById(id);
+const cookie = (k) => { const m = document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]*)")); return m ? decodeURIComponent(m[1]) : ""; };
+const ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{95,106}$/;
+// The site remembers the visitor's address (mz_addr) and inviter (mz_ref) across monzero.org (site-nav.js).
+function rememberAddress(a) {
+  if (!ADDR_RE.test(a)) return;
+  document.cookie = `mz_addr=${encodeURIComponent(a)}; max-age=${365 * 86400}; path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}${/(^|\.)monzero\.org$/.test(location.hostname) ? "; domain=.monzero.org" : ""}`;
+  try { localStorage.setItem("monzero_address", a); } catch { /* private mode */ }
+}
+function knownAddress() { let a = cookie("mz_addr"); try { a = a || localStorage.getItem("monzero_address") || ""; } catch { /* */ } return ADDR_RE.test(a) ? a : ""; }
+function knownRef() { const r = ls.get(REF_KEY) || cookie("mz_ref"); return /^[A-Za-z0-9]{8}$/.test(r || "") ? r : ""; }
 let CFG = null, BOT = "Monzero_bot";
 
 const ls = {
@@ -73,6 +83,15 @@ async function api(action, { method = "GET", body = null, query = {} } = {}) {
 
 function fmtPool(n) { return n > 0 ? (Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 })) + " XMZ" : "to be announced"; }
 
+const TWEETS = {
+  friend: (l) => `Tag your crypto bro and join the Monzero airdrop 👇\n${l}\n#Monzero #XMZ #airdrop`,
+  exchange: (l) => `Tag the exchange where you want to see $XMZ listed, and join the Monzero airdrop 👇\n${l}\n#Monzero #XMZ`,
+};
+const tweetUrl = (text) => `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
+function setTweets(link) {
+  for (const k of Object.keys(TWEETS)) { const a = $(`tw-${k}-go`), q = $(`tw-${k}`); if (a) a.href = tweetUrl(TWEETS[k](link)); if (q) q.textContent = TWEETS[k](link); }
+}
+
 function shareText(refLink) {
   return `I'm earning @${CFG?.x || "MonzeroXMZ"} (XMZ) in the Monzero community airdrop — private, CPU-mined digital cash. No premine, no ICO. Join from zero: ${refLink} #Monzero #XMZ #privacy #RandomX`;
 }
@@ -84,6 +103,8 @@ const TASKS = [
   { key: "forum_post", title: "Join the forum & post", desc: "Sign up to the Monzero forum and make your first genuine post. A mod checks it.", review: true, openHref: "/community/board/", openLabel: "Open the forum ↗", placeholder: "Your forum username or post link" },
   { key: "forum_active", title: "Stay active on the forum", desc: "Over a week, make 5+ real posts (no spam). A mod reviews them for quality.", review: true, openHref: "/community/board/", openLabel: "Open the forum ↗", placeholder: "Your forum username" },
   { key: "run_node", title: "Run a node", desc: "Run your own Monzero node to strengthen the network, then submit its address. A mod verifies it's live.", review: true, openHref: "/mining/", openLabel: "Node setup \u2197", placeholder: "Your node IP or host, e.g. 203.0.113.9:6174" },
+  { key: "x_tag_friend", title: "X: tag a friend", desc: "Post your airdrop link on X and tag a friend who'd like Monzero. Paste the link to your post.", review: true, openLabel: "Post on X ↗", placeholder: "Paste your X post link", tweet: "friend" },
+  { key: "x_tag_exchange", title: "X: tag an exchange", desc: "Post your airdrop link on X and tag the exchange where you'd like to see XMZ listed. Paste the link to your post.", review: true, openLabel: "Post on X ↗", placeholder: "Paste your X post link", tweet: "exchange" },
   { key: "share_x", title: "Share on X", desc: "Post about Monzero on X and paste the link. A moderator approves it.", review: true, openLabel: "Open X ↗", placeholder: "Paste your X post link" },
   { key: "share_instagram", title: "Share on Instagram", desc: "Post about Monzero on Instagram and paste the link. A moderator approves it.", review: true, openLabel: "Open Instagram ↗", placeholder: "Paste your Instagram post link" },
 ];
@@ -99,12 +120,17 @@ function render(status, token) {
   $("ad-dash").hidden = false;
   $("ad-total").textContent = status.earned;
   { const l = $("ad-score-label"); if (l) l.textContent = status.disqualified ? "This entry has been disqualified" :
-      `XMZ earned · tasks ${status.task_earned}/${status.cap} + referrals ${status.referral_earned}/${status.referral_cap}` + (status.adjustment ? ` ${status.adjustment > 0 ? "+" : "−"} ${Math.abs(status.adjustment)} adjustment` : ""); }
+      `XMZ earned · tasks ${status.task_earned}/${status.cap}` + (status.promo_bonus ? ` + invite bonus ${status.promo_bonus}` : "") + ` + referrals ${status.referral_earned}/${status.referral_cap}` + (status.visit_earned ? ` + visits ${status.visit_earned}` : "") + (status.adjustment ? ` ${status.adjustment > 0 ? "+" : "−"} ${Math.abs(status.adjustment)} adjustment` : ""); }
   $("ad-myaddr").textContent = status.address;
   const refLink = `${location.origin}/airdrop/?ref=${status.ref_code}`;
   $("ad-reflink").value = refLink;
   $("ad-refcount").textContent = `${status.referrals} (${status.referral_earned}/${status.referral_cap} XMZ)`;
   $("ad-refpts").textContent = (CFG?.rewards?.referral ?? 0.5);
+  $("ad-refpct").textContent = status.ref_bonus_pct ?? 5;
+  $("ad-promopct2").textContent = status.promo_bonus_pct ?? 10;
+  $("ad-visits").textContent = status.ref_visits ?? 0;
+  $("ad-visit-note").hidden = !(CFG?.ref_visit_pool_xmz > 0);
+  setTweets(refLink);
   // one-tap sharing of the referral link
   { const msg = "Join the Monzero airdrop and earn XMZ — private, CPU-mined crypto, no premine. Use my link:";
     const enc = encodeURIComponent, L = refLink;
@@ -128,7 +154,8 @@ function render(status, token) {
              <a class="btn primary" href="https://pool.monzero.org/" target="_blank" rel="noopener">Start mining ↗</a>
              <button class="btn" data-refresh>Check mining</button>`;
     } else if (task.review && st === "todo") {
-      const href = task.key === "share_x" ? `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText(refLink))}`
+      const href = task.tweet ? tweetUrl(TWEETS[task.tweet](refLink))
+        : task.key === "share_x" ? `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText(refLink))}`
         : task.key === "share_instagram" ? `https://instagram.com/${CFG?.instagram || "monzeroxmz"}`
         : (task.openHref || "#");
       const field = task.long
@@ -172,6 +199,10 @@ function showRegister() {
   $("ad-dash").hidden = true;
   const open = !!(CFG && CFG.live && !CFG.full);
   $("ad-register").hidden = !open;
+  if (open && !$("ad-address").value) $("ad-address").value = knownAddress();
+  const invited = !!knownRef();
+  $("ad-invited").hidden = !invited;
+  $("ad-promo-pct").textContent = CFG?.promo_bonus_pct ?? 10;
   if (CFG && !CFG.live) $("ad-register-error").textContent = "The airdrop isn't open right now — check back soon.";
   else if (CFG && CFG.full) $("ad-register-error").textContent = "This round's budget is fully committed, so new entries are closed.";
 }
@@ -188,9 +219,10 @@ async function registerFlow() {
   if (!addr) { err.textContent = "Enter your XMZ address."; return; }
   $("ad-join-btn").disabled = true;
   try {
-    const ref = ls.get(REF_KEY) || "";
+    const ref = knownRef();
     const r = await api("register", { method: "POST", body: { address: addr, ref, device: device(), fp: await fingerprint() } });
     if (r.token) ls.set(TOKEN_KEY, r.token);
+    rememberAddress(addr);
     const token = r.token || ls.get(TOKEN_KEY);
     ls.del(REF_KEY);
     if (!r.token && !token) { err.textContent = "This address is already registered on another device — open this page there, or it will still count."; return; }
@@ -208,6 +240,48 @@ async function loadLeaderboard() {
   } catch { $("ad-board").innerHTML = '<li class="ad-muted">Leaderboard unavailable.</li>'; }
 }
 
+const TASK_NAMES = { wallet: "Create a wallet", telegram: "Join the Telegram", mining: "Mine for 7 days", forum_post: "Post on the forum",
+  forum_active: "Stay active on the forum", run_node: "Run a node", x_tag_friend: "X: tag a friend", x_tag_exchange: "X: tag an exchange",
+  share_x: "Share on X", share_instagram: "Share on Instagram", referral: "Each verified friend" };
+function renderEarn() {
+  const ul = $("ad-earn"); if (!ul || !CFG?.rewards) return;
+  ul.replaceChildren(...Object.entries(CFG.rewards).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => {
+    const li = document.createElement("li"); const n = document.createElement("span"); const x = document.createElement("strong");
+    n.textContent = TASK_NAMES[k] || k; x.textContent = `${v} XMZ`; li.append(n, x); return li;
+  }));
+}
+
+async function loadFund() {
+  try {
+    const f = await api("fund");
+    if (!f.address) return;
+    $("fund").hidden = false;
+    $("ad-fund-address").textContent = f.address;
+    $("ad-fund-balance").textContent = f.balance_xmz === null ? "Updating soon" : `${f.balance_xmz.toLocaleString(undefined, { maximumFractionDigits: 4 })} XMZ`;
+    $("ad-fund-updated").textContent = f.updated_at ? `as of ${new Date(f.updated_at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "";
+    $("ad-fund-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(f.address); $("ad-fund-copy").textContent = "Copied"; } catch { /* select manually */ } });
+  } catch { /* fund not configured */ }
+}
+
+async function loadPayouts() {
+  let rep = null;
+  try { const r = await fetch("/airdrop/payouts.json", { cache: "no-store" }); if (r.ok) rep = await r.json(); } catch { /* none yet */ }
+  if (!rep || !Array.isArray(rep.rounds) || !rep.rounds.length) return;
+  const box = $("ad-payouts"); box.replaceChildren();
+  const sum = document.createElement("p"); sum.className = "dl-section-intro";
+  sum.textContent = `${rep.total_xmz.toLocaleString(undefined, { maximumFractionDigits: 2 })} XMZ paid so far.`;
+  const list = document.createElement("ul"); list.className = "ad-payout-list";
+  for (const r of rep.rounds) {
+    const li = document.createElement("li");
+    const d = document.createElement("strong"); d.textContent = r.date;
+    const t = document.createElement("span"); t.textContent = `${r.xmz.toLocaleString(undefined, { maximumFractionDigits: 4 })} XMZ to ${r.recipients} ${r.recipients === 1 ? "person" : "people"}`;
+    const txs = document.createElement("span"); txs.className = "ad-txs";
+    (r.tx_hashes || []).forEach((h) => { if (!/^[0-9a-f]{64}$/.test(h)) return; const a = document.createElement("a"); a.href = `/explorer/#/tx/${h}`; a.textContent = h.slice(0, 10) + "…"; txs.append(a); });
+    li.append(d, t, txs); list.append(li);
+  }
+  box.append(sum, list);
+}
+
 async function init() {
   // capture a referral code from the URL before anything else
   const url = new URL(location.href);
@@ -220,6 +294,10 @@ async function init() {
   $("ad-ends").textContent = fmtEnd(CFG.ends_at);
   $("ad-count").textContent = Number.isInteger(CFG.participants) ? CFG.participants.toLocaleString() : "—";
   $("ad-summary").hidden = false;
+  renderEarn();
+  setTweets(`${location.origin}/airdrop/`);
+  loadFund();
+  loadPayouts();
   try { const t = await fetch("/api/telegram/", { cache: "no-store" }).then((r) => r.json()); if (t && t.username) BOT = t.username; } catch { /* keep default */ }
 
   $("ad-register-form").addEventListener("submit", (e) => { e.preventDefault(); registerFlow(); });

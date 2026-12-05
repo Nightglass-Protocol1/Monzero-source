@@ -109,3 +109,70 @@
     })
     .catch(() => {});
 })();
+
+// Referral programme, on every page. A ?ref=CODE link is remembered first-touch for 90 days in a
+// cookie shared by *.monzero.org (so the airdrop and wallet pages can credit the inviter), and the
+// visit is counted once. The visitor's own public XMZ address is remembered the same way once they
+// give it (airdrop, referral box), to fill in forms and build their own referral link. Only public
+// addresses and codes; never keys or recovery words.
+(function () {
+  "use strict";
+  const DAY = 86400, CODE = /^[A-Za-z0-9]{8}$/, ADDR = /^[1-9A-HJ-NP-Za-km-z]{95,106}$/;
+  const domain = /(^|\.)monzero\.org$/.test(location.hostname) ? "; domain=.monzero.org" : "";
+  const getCookie = (k) => { const m = document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]*)")); return m ? decodeURIComponent(m[1]) : ""; };
+  const setCookie = (k, v, days) => { document.cookie = `${k}=${encodeURIComponent(v)}; max-age=${days * DAY}; path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}${domain}`; };
+  const store = { get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
+
+  const ref = () => { const r = getCookie("mz_ref") || store.get("monzero_airdrop_ref"); return CODE.test(r) ? r : ""; };
+  const address = () => { const a = getCookie("mz_addr") || store.get("monzero_address"); return ADDR.test(a) ? a : ""; };
+  const setAddress = (a) => { a = String(a || "").trim(); if (!ADDR.test(a)) return false; setCookie("mz_addr", a, 365); store.set("monzero_address", a); return true; };
+  window.MonzeroRef = { ref, address, setAddress };
+
+  const incoming = new URLSearchParams(location.search).get("ref") || "";
+  if (CODE.test(incoming) && !ref()) {
+    setCookie("mz_ref", incoming, 90);
+    store.set("monzero_airdrop_ref", incoming);
+    fetch("/airdrop/api.php?action=ref_visit", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "omit", body: JSON.stringify({ ref: incoming }) }).catch(() => {});
+  }
+
+  // <div data-ref-block></div>: "share your link" box (filled in here).
+  const blocks = document.querySelectorAll("[data-ref-block]");
+  if (!blocks.length) return;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  async function render(box) {
+    box.replaceChildren();
+    box.classList.add("ref-box");
+    box.append(el("p", "ref-title", "Share Monzero, earn XMZ"));
+    const a = address();
+    if (!a) {
+      box.append(el("p", "ref-text", "Paste your XMZ address to get your personal link. Every unique visitor and every friend who joins the airdrop through it earns you XMZ."));
+      const form = el("form", "ref-form");
+      const input = el("input"); input.placeholder = "Your XMZ address (starts with F…)"; input.setAttribute("aria-label", "Your XMZ address"); input.spellcheck = false; input.autocomplete = "off";
+      const btn = el("button", "ref-btn", "Get my link"); btn.type = "submit";
+      const err = el("p", "ref-error"); err.setAttribute("role", "alert");
+      form.append(input, btn);
+      form.addEventListener("submit", (e) => { e.preventDefault(); if (setAddress(input.value)) render(box); else err.textContent = "That does not look like an XMZ address."; });
+      box.append(form, err);
+      return;
+    }
+    let data = null;
+    try { data = await fetch("/airdrop/api.php?action=ref_link&address=" + encodeURIComponent(a), { credentials: "omit" }).then((r) => r.json()); } catch { /* offline */ }
+    if (!data || !data.joined) {
+      box.append(el("p", "ref-text", "Join the airdrop with your address to unlock your referral link. It takes a minute."));
+      const go = el("a", "ref-btn", "Join the airdrop"); go.href = "/airdrop/#join"; box.append(go);
+      return;
+    }
+    const link = `${location.origin}/airdrop/?ref=${data.ref_code}`;
+    box.append(el("p", "ref-text", "Your link. You earn for unique visitors and for friends who join and verify."));
+    const row = el("div", "ref-row");
+    const input = el("input"); input.readOnly = true; input.value = link; input.setAttribute("aria-label", "Your referral link");
+    const copy = el("button", "ref-btn", "Copy"); copy.type = "button";
+    copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(link); copy.textContent = "Copied"; } catch { input.select(); } setTimeout(() => (copy.textContent = "Copy"), 1500); });
+    const x = el("a", "ref-btn ref-secondary", "Post on X");
+    x.href = "https://twitter.com/intent/tweet?text=" + encodeURIComponent("Tag your crypto friend and join the Monzero airdrop: private, CPU-mined XMZ. " + link + " #Monzero #XMZ #airdrop");
+    x.target = "_blank"; x.rel = "noopener";
+    row.append(input, copy, x);
+    box.append(row);
+  }
+  blocks.forEach(render);
+})();
