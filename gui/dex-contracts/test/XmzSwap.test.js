@@ -44,12 +44,20 @@ async function emits(promise, contract, name, args) {
   return tx;
 }
 
-describe("XmzSwap", function () {
+// Version 1, and version 2 with a zero protocol fee, which must behave exactly like version 1.
+// Version 2's fee itself is tested in XmzSwapV2.test.js.
+const VARIANTS = [
+  { name: "XmzSwap", deploy: (f) => f.deploy() },
+  { name: "XmzSwapV2", label: "XmzSwapV2 (0% fee)", deploy: (f, treasury) => f.deploy(treasury, 0) },
+];
+
+for (const variant of VARIANTS)
+describe(variant.label ?? variant.name, function () {
   let swap, owner, claimer, relayer, stranger;
 
   beforeEach(async function () {
     [owner, claimer, relayer, stranger] = await ethers.getSigners();
-    swap = await (await ethers.getContractFactory("XmzSwap")).deploy();
+    swap = await variant.deploy(await ethers.getContractFactory(variant.name), await stranger.getAddress());
   });
 
   // Creates a swap and returns its struct (as the contract hashes it), id and secrets

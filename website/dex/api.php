@@ -46,6 +46,19 @@ $cfg = [
         ['pair' => 'XMR/USDT', 'status' => 'live', 'fee' => 'tbd'],
         ['pair' => 'XMR/ETH', 'status' => 'soon', 'fee' => 'tbd'],
         ['pair' => 'XMZ/XMR', 'status' => 'live', 'fee' => 'tbd'],
+        // Prepared markets, not open (no swap contract pinned, no signed control document, no wallet
+        // release yet). The site lists only live pairs, so they stay out of this list: uncomment a
+        // market's two lines when it opens, together with its switch in MZ_DEX_PREPARED (/dex/dex.js).
+        // ['pair' => 'XMZ/USDC-BSC',  'status' => 'live', 'fee' => 'tbd'],   ['pair' => 'XMR/USDC-BSC',  'status' => 'live', 'fee' => 'tbd'],
+        // ['pair' => 'XMZ/ETH-BASE',  'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/ETH-BASE',  'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDC-BASE', 'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/USDC-BASE', 'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/ETH-ARB',   'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/ETH-ARB',   'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDT-ARB',  'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/USDT-ARB',  'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDC-ARB',  'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/USDC-ARB',  'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/POL',       'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/POL',       'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDT-POL',  'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/USDT-POL',  'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDC-POL',  'status' => 'live', 'fee' => '0.3%'],  ['pair' => 'XMR/USDC-POL',  'status' => 'live', 'fee' => '0.3%'],
+        // ['pair' => 'XMZ/USDC-SOL',  'status' => 'live', 'fee' => 'tbd'],   ['pair' => 'XMR/USDC-SOL',  'status' => 'live', 'fee' => 'tbd'],
     ],
 ];
 

@@ -50,6 +50,9 @@ echo "== host logic tests =="
 echo "== build program (sbpf v1, to match the LiteSVM test harness) =="
 ( cd "$here/program" && cargo-build-sbf --arch v1 )
 
+echo "== build program version 2 (protocol fee) =="
+( cd "$here/program-v2" && cargo-build-sbf --arch v1 )
+
 echo "== on-chain integration tests (LiteSVM) =="
 ( cd "$here/program-tests" && cargo test -- --test-threads=1 )
 

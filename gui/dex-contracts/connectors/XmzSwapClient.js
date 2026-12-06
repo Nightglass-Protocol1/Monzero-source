@@ -3,7 +3,10 @@
 // expose the same Signer interface. The GUI/web UI calls these methods; the wallet just
 // signs. Non-custodial: keys stay in the user's wallet; this only builds/sends calls.
 const { ethers } = require("ethers");
-const ARTIFACT = require("../artifacts/contracts/XmzSwap.sol/XmzSwap.json");
+const ARTIFACTS = {
+  1: require("../artifacts/contracts/XmzSwap.sol/XmzSwap.json"),
+  2: require("../artifacts/contracts/XmzSwapV2.sol/XmzSwapV2.json"), // with the protocol fee
+};
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 
@@ -16,10 +19,20 @@ function makeSecret() {
 }
 
 class XmzSwapClient {
-  constructor(contractAddress, signerOrProvider) {
+  // `version`: 2 for XmzSwapV2 (protocol fee kept on every claim), 1 for the original
+  constructor(contractAddress, signerOrProvider, { version = 1 } = {}) {
+    if (!ARTIFACTS[version]) throw new Error("version must be 1 or 2");
     this.address = ethers.getAddress(contractAddress);
-    this.contract = new ethers.Contract(this.address, ARTIFACT.abi, signerOrProvider);
+    this.version = version;
+    this.contract = new ethers.Contract(this.address, ARTIFACTS[version].abi, signerOrProvider);
   }
+
+  // What a successful claim of `value` keeps as protocol fee (read from the contract; 0 on v1)
+  async protocolFee(value) { return this.version === 2 ? await this.contract.protocolFee(value) : 0n; }
+
+  // Version 2: protocol fees held for the treasury in `asset`, and sending them there
+  async feesOwed(asset = ZERO) { return await this.contract.feesOwed(asset); }
+  async withdrawFees(asset = ZERO) { return (await (await this.contract.withdrawFees(asset)).wait()).hash; }
 
   _tuple(s) {
     return [s.owner, s.claimer, s.claimCommitment, s.refundCommitment, s.timeout1, s.timeout2, s.asset, s.value, s.nonce];

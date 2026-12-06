@@ -26,6 +26,10 @@ Two separate things, both chain-independent:
   paid. Verified by the test suite ("pays the named relayer its fee", "refuses a changed
   fee / a fee above the value / a front-runner / a high-s signature").
 
+- **Version 2 adds a protocol fee in the contract** (`XmzSwapV2.sol`, 0.3% of each successful
+  claim, for a treasury fixed at deployment; refunds pay nothing). Deploy it with
+  `scripts/deploy-v2.js`; see [../DEX_PROTOCOL_FEE_V2.md](../DEX_PROTOCOL_FEE_V2.md).
+
 Deploying on more chains does **not** weaken either. On cheap L2s the economics are best;
 on Ethereum, use a minimum trade size so the spread clears gas.
 

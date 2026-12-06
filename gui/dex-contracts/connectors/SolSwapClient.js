@@ -15,6 +15,10 @@ const { ed25519 } = require('@noble/curves/ed25519');
 const SEED = Buffer.from('swap');
 const VAULT_SEED = Buffer.from('vault');
 const RELAY_PREFIX = Buffer.from('monzero-sol-relay-v1');
+// Version 2 (protocol fee): fee vaults at seeds ('fees') for SOL and ('fees', mint) per token
+const FEES_SEED = Buffer.from('fees');
+// Version 2's fee, in basis points; must equal FEE_BPS in solana/program-v2/src/treasury.rs
+const FEE_BPS_V2 = 30n;
 // classic SPL token program (USDC/USDT are classic mints)
 const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
 
@@ -31,8 +35,74 @@ function bytesToNumberLE(bytes) {
 }
 
 class SolSwapClient {
-  /** @param {string|PublicKey} programId deployed swap program id (pinned in the app build) */
-  constructor(programId) { this.programId = new PublicKey(programId); }
+  /** @param {string|PublicKey} programId deployed swap program id (pinned in the app build)
+   *  @param {{version?: 1|2}} [opts] version 2 is the program with the protocol fee */
+  constructor(programId, { version = 1 } = {}) {
+    if (version !== 1 && version !== 2) throw new Error('version must be 1 or 2');
+    this.programId = new PublicKey(programId);
+    this.version = version;
+  }
+
+  // --- version 2: protocol fee -------------------------------------------------------------
+  /** What a successful claim of `amount` keeps as protocol fee (0 on version 1), rounded down. */
+  protocolFee(amount) { return this.version === 2 ? BigInt(amount) * FEE_BPS_V2 / 10000n : 0n; }
+
+  /** The SOL fee vault (also the authority of every token fee vault). */
+  feeVaultPda() { return PublicKey.findProgramAddressSync([FEES_SEED], this.programId); }
+
+  /** The token fee vault of `mint`. */
+  tokenFeeVaultPda(mint) {
+    return PublicKey.findProgramAddressSync([FEES_SEED, new PublicKey(mint).toBuffer()], this.programId);
+  }
+
+  _v2() { if (this.version !== 2) throw new Error('version 2 only'); }
+
+  /** The trailing fee-vault account a version 2 claim takes (none on version 1). */
+  _feeKeys(mint) {
+    if (this.version !== 2) return [];
+    const [vault] = mint ? this.tokenFeeVaultPda(mint) : this.feeVaultPda();
+    return [{ pubkey: vault, isSigner: false, isWritable: true }];
+  }
+
+  /** Open the SOL fee vault (once per program; anyone pays its rent). */
+  initFeeVault({ payer }) {
+    this._v2();
+    return new TransactionInstruction({ programId: this.programId, data: Buffer.from([9]), keys: [
+      { pubkey: new PublicKey(payer), isSigner: true, isWritable: true },
+      { pubkey: this.feeVaultPda()[0], isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }]});
+  }
+
+  /** Open `mint`'s token fee vault (once per mint; anyone pays its rent). */
+  initFeeVaultSpl({ payer, mint }) {
+    this._v2();
+    return new TransactionInstruction({ programId: this.programId, data: Buffer.from([10]), keys: [
+      { pubkey: new PublicKey(payer), isSigner: true, isWritable: true },
+      { pubkey: this.tokenFeeVaultPda(mint)[0], isSigner: false, isWritable: true },
+      { pubkey: this.feeVaultPda()[0], isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }]});
+  }
+
+  /** Send the SOL fees to `treasury` (the program refuses any other address). Any payer. */
+  withdrawFees({ treasury }) {
+    this._v2();
+    return new TransactionInstruction({ programId: this.programId, data: Buffer.from([11]), keys: [
+      { pubkey: this.feeVaultPda()[0], isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(treasury), isSigner: false, isWritable: true }]});
+  }
+
+  /** Send `mint`'s token fees to `treasuryToken`, a token account the treasury owns. Any payer. */
+  withdrawFeesSpl({ mint, treasuryToken }) {
+    this._v2();
+    return new TransactionInstruction({ programId: this.programId, data: Buffer.from([12]), keys: [
+      { pubkey: this.tokenFeeVaultPda(mint)[0], isSigner: false, isWritable: true },
+      { pubkey: this.feeVaultPda()[0], isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(treasuryToken), isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false }]});
+  }
 
   /** Compressed ed25519 commitment A = s*B for a 32-byte secret (same group as XMZ). */
   static commit(secret32) {
@@ -76,7 +146,8 @@ class SolSwapClient {
     return new TransactionInstruction({ programId: this.programId, data, keys: [
       { pubkey: new PublicKey(claimer), isSigner: true, isWritable: true },
       { pubkey: new PublicKey(pda), isSigner: false, isWritable: true },
-      { pubkey: new PublicKey(owner), isSigner: false, isWritable: true }]});
+      { pubkey: new PublicKey(owner), isSigner: false, isWritable: true },
+      ...this._feeKeys()]});
   }
 
   /** Owner reveals the refund secret (early while Pending, or after timeout2); escrow closes. */
@@ -122,7 +193,8 @@ class SolSwapClient {
       { pubkey: new PublicKey(vault), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(owner), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false }]});
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      ...this._feeKeys(mint)]});
   }
 
   /** Owner reveals the refund secret; the vault returns tokens to `ownerToken` + closes. */
@@ -151,7 +223,7 @@ class SolSwapClient {
   }
 
   /** The relayed claim itself: relayer is the fee payer/signer and takes `fee`; the claimer
-   *  receives amount-fee without needing any SOL. Submit [ed25519AuthIx, claimRelayed]. */
+   *  receives amount-fee (less protocolFee(amount) on version 2) without needing any SOL. Submit [ed25519AuthIx, claimRelayed]. */
   claimRelayed({ relayer, swap, claimer, owner, secret, fee }) {
     const data = Buffer.concat([Buffer.from([7]), buf32(secret), u64le(fee)]);
     return new TransactionInstruction({ programId: this.programId, data, keys: [
@@ -159,7 +231,8 @@ class SolSwapClient {
       { pubkey: new PublicKey(swap), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(claimer), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(owner), isSigner: false, isWritable: true },
-      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false }]});
+      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
+      ...this._feeKeys()]});
   }
 
   /** Gasless SPL claim: relayer submits + takes `fee` in the token; claimer gets amount-fee.
@@ -175,8 +248,9 @@ class SolSwapClient {
       { pubkey: new PublicKey(owner), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
-      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false }]});
+      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
+      ...this._feeKeys(mint)]});
   }
 }
 
-module.exports = { SolSwapClient };
+module.exports = { SolSwapClient, FEE_BPS_V2 };

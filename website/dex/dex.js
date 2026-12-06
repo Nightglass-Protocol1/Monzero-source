@@ -1,3 +1,20 @@
+/* Markets that are ready in this page's code (and in markets.json, dex-trade.js, relay.php) but
+   NOT open: no swap contract deployed or pinned yet, no signed control document, no wallet release.
+   The site names only live pairs, so while a market is false here it is left out of every list a
+   visitor sees: the pairs list, the calculator's coin pickers, the order-book menu and its #pro-
+   deep links (which then fall back to the default pair, as #pro-BTC does). To open one, once its
+   contract is pinned in the wallets and its document is in /dex/control/: set it to true here and
+   uncomment its pairs in /dex/api.php (add them to dex/stats/stats.js too). Trading itself stays
+   closed until /dex/control/<name>.json opens it (dex-trade.js), whatever this says. */
+var MZ_DEX_PREPARED = {
+  "USDC-BSC": false,                                       // USDC on BNB Smart Chain
+  "ETH-BASE": false, "USDC-BASE": false,                   // Base
+  "ETH-ARB": false, "USDT-ARB": false, "USDC-ARB": false,  // Arbitrum One
+  "POL": false, "USDT-POL": false, "USDC-POL": false,      // Polygon
+  "USDC-SOL": false                                        // USDC on Solana
+};
+function mzDexShown(ticker) { return MZ_DEX_PREPARED[ticker] !== false; }
+
 /* Monzero DEX — Atomic-style swap UI (demo). Each pair is XMZ or Monero (XMR) against a coin.
    Rates are INDICATIVE only: there is no live price feed or trading in this calculator; real
    swaps run in the Monzero app. */
@@ -14,14 +31,31 @@
     ETH: { name: "Ethereum", usd: 3500, dp: 6 },
     SOL: { name: "Solana", usd: 190, dp: 6 },
     USDT: { name: "Tether (Solana)", usd: 1, dp: 2 },
-    "USDT-BSC": { name: "Tether (BNB Chain)", usd: 1, dp: 2 }
+    "USDT-BSC": { name: "Tether (BNB Chain)", usd: 1, dp: 2 },
+    // Prepared markets (shown only once switched on in MZ_DEX_PREPARED above)
+    "USDC-BSC": { name: "USDC (BNB Chain)", usd: 1, dp: 2 },
+    "ETH-BASE": { name: "ETH (Base)", usd: 3500, dp: 6 },
+    "USDC-BASE": { name: "USDC (Base)", usd: 1, dp: 2 },
+    "ETH-ARB": { name: "ETH (Arbitrum)", usd: 3500, dp: 6 },
+    "USDT-ARB": { name: "USDT (Arbitrum)", usd: 1, dp: 2 },
+    "USDC-ARB": { name: "USDC (Arbitrum)", usd: 1, dp: 2 },
+    POL: { name: "POL (Polygon)", usd: 0.25, dp: 4 },
+    "USDT-POL": { name: "USDT (Polygon)", usd: 1, dp: 2 },
+    "USDC-POL": { name: "USDC (Polygon)", usd: 1, dp: 2 },
+    "USDC-SOL": { name: "USDC (Solana)", usd: 1, dp: 2 }
   };
+  // ETH on Base and on Arbitrum is priced as Ethereum's ETH
+  var SAME_USD = { "ETH-BASE": "ETH", "ETH-ARB": "ETH" };
+  // The prepared markets, in the order they are listed once open: each chain's coin, then its stablecoins
+  var PREPARED = Object.keys(MZ_DEX_PREPARED);
   // The pairs shown, by the coin traded against (the base). XMR/XMZ is two swaps through BNB, SOL
   // or USDT (the wallet's XMR/XMZ tile). Monero pairs run in the desktop wallet (Linux and Windows,
   // v1.3.8); XMR/ETH stays "soon" until its own real-funds test. Bitcoin and Litecoin are not listed
   // while they are being finished (12 Nov 2026); put them back here, in MARKETS below and in
   // /dex/api.php when they open.
-  var COUNTERS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC", "XMR"], XMR: ["BNB", "USDT-BSC", "SOL", "USDT", "ETH", "XMZ"] };
+  // The prepared markets come last and only once switched on (MZ_DEX_PREPARED).
+  var COUNTERS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC", "XMR"].concat(PREPARED.filter(mzDexShown)),
+    XMR: ["BNB", "USDT-BSC", "SOL", "USDT", "ETH", "XMZ"].concat(PREPARED.filter(mzDexShown)) };
   // Status per pair ("XMZ/ETH", "XMR/BNB"), as /dex/api.php reports it; the route is one pair either way
   var STATUS = { "XMZ/ETH": "live", "XMZ/BNB": "live", "XMZ/SOL": "live", "XMZ/USDT": "live", "XMZ/USDT-BSC": "live", "XMZ/XMR": "live",
     "XMR/BNB": "live", "XMR/USDT-BSC": "live", "XMR/SOL": "live", "XMR/USDT": "live", "XMR/ETH": "soon" };
@@ -29,6 +63,15 @@
   // EVM (BNB/ETH) fee to be decided. See dex-mainnet/go-live for the live policy.
   var FEES = { "XMZ/SOL": 0.001 };
   var FEE_LABEL = { "XMZ/BNB": "TBD", "XMZ/ETH": "TBD", "XMZ/SOL": "0.1%–0.5%", "XMZ/USDT": "0", "XMZ/USDT-BSC": "0", "XMZ/XMR": "each swap's own" };
+  // A prepared pair is live when it is shown (switched on): it is never shown as "soon". Base, Arbitrum
+  // and Polygon trade through the newer swap contract, which takes a 0.3% protocol fee.
+  PREPARED.forEach(function (t) {
+    STATUS["XMZ/" + t] = STATUS["XMR/" + t] = "live";
+    if (/-(BASE|ARB|POL)$|^POL$/.test(t)) { FEES["XMZ/" + t] = FEES["XMR/" + t] = 0.003; FEE_LABEL["XMZ/" + t] = FEE_LABEL["XMR/" + t] = "0.3%"; }
+    // USDC on BNB Smart Chain and on Solana trade through the deployed swap contract and program, as
+    // their USDT does: no protocol fee
+    else FEE_LABEL["XMZ/" + t] = FEE_LABEL["XMR/" + t] = "0";
+  });
 
   var state = { dir: "base-to-coin", base: "XMZ", coin: "ETH" }; // dir: which way the base coin flows
   var $ = function (id) { return document.getElementById(id); };
@@ -153,6 +196,7 @@
     // Live coin prices for the calculator, and each pair's status as the site's DEX API reports it
     fetch("/markets/api.php?only=coins", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       (d.coins || []).forEach(function (c) { if (c && COINS[c.symbol] && c.symbol !== "XMZ" && c.usd > 0) COINS[c.symbol].usd = c.usd; });
+      Object.keys(SAME_USD).forEach(function (t) { COINS[t].usd = COINS[SAME_USD[t]].usd; });
       recalc();
     }).catch(function () {});
     fetch("/markets/xmz.php", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
@@ -198,17 +242,26 @@
   if (!$("mode-pro")) return;
   // The markets shown, by the coin traded against (the base): XMZ pairs, and Monero (XMR) pairs,
   // which the desktop wallet trades (v1.3.8). Bitcoin and Litecoin are not listed for now (see COUNTERS above).
-  var MARKETS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC"], XMR: ["BNB", "USDT-BSC", "SOL", "USDT"] };
+  // The prepared markets (MZ_DEX_PREPARED at the top) join both lists only once switched on.
+  var NEXT = Object.keys(MZ_DEX_PREPARED).filter(mzDexShown);
+  var MARKETS = { XMZ: ["ETH", "BNB", "SOL", "USDT", "USDT-BSC"].concat(NEXT), XMR: ["BNB", "USDT-BSC", "SOL", "USDT"].concat(NEXT) };
   var ATOMS = { XMZ: 1e11, XMR: 1e12 };   // atomic units per coin of the base
-  var NAME = { XMR: "Monero", BTC: "Bitcoin", ETH: "Ethereum", BNB: "BNB", LTC: "Litecoin", SOL: "Solana", USDT: "USDT (Solana)", "USDT-BSC": "USDT (BNB Chain)" };
-  var EXPLORER = { BTC: "https://mempool.space/tx/", ETH: "https://etherscan.io/tx/", BNB: "https://bscscan.com/tx/", LTC: "https://litecoinspace.org/tx/", SOL: "https://explorer.solana.com/tx/", USDT: "https://explorer.solana.com/tx/", "USDT-BSC": "https://bscscan.com/tx/" };
+  var NAME = { XMR: "Monero", BTC: "Bitcoin", ETH: "Ethereum", BNB: "BNB", LTC: "Litecoin", SOL: "Solana", USDT: "USDT (Solana)", "USDT-BSC": "USDT (BNB Chain)",
+    "USDC-BSC": "USDC (BNB Chain)", "ETH-BASE": "ETH (Base)", "USDC-BASE": "USDC (Base)", "ETH-ARB": "ETH (Arbitrum)", "USDT-ARB": "USDT (Arbitrum)",
+    "USDC-ARB": "USDC (Arbitrum)", POL: "POL (Polygon)", "USDT-POL": "USDT (Polygon)", "USDC-POL": "USDC (Polygon)", "USDC-SOL": "USDC (Solana)" };
+  var EXPLORER = { BTC: "https://mempool.space/tx/", ETH: "https://etherscan.io/tx/", BNB: "https://bscscan.com/tx/", LTC: "https://litecoinspace.org/tx/", SOL: "https://explorer.solana.com/tx/", USDT: "https://explorer.solana.com/tx/", "USDT-BSC": "https://bscscan.com/tx/",
+    "USDC-BSC": "https://bscscan.com/tx/", "ETH-BASE": "https://basescan.org/tx/", "USDC-BASE": "https://basescan.org/tx/", "ETH-ARB": "https://arbiscan.io/tx/",
+    "USDT-ARB": "https://arbiscan.io/tx/", "USDC-ARB": "https://arbiscan.io/tx/", POL: "https://polygonscan.com/tx/", "USDT-POL": "https://polygonscan.com/tx/",
+    "USDC-POL": "https://polygonscan.com/tx/", "USDC-SOL": "https://solscan.io/tx/" };
   // A recorded trade's claim on its chain's explorer (Solana's test cluster is named in the link)
   function claimLink(p) { return EXPLORER[pro.coin] + encodeURIComponent(p.tx) + (p.chainId === 501000102 ? "?cluster=devnet" : ""); }
   // Bitcoin and Litecoin offers give the coin in satoshis/litoshis (`coin`); EVM offers in wei (`value`, hex)
   var UTXO = { BTC: true, LTC: true };
   var MAINNET = { BTC: "btc-mainnet", LTC: "ltc-mainnet" };
   var TF = { "1h": 3600, "4h": 14400, "1D": 86400 };
-  var DEC = { ETH: 18, BNB: 18, SOL: 9, USDT: 6, "USDT-BSC": 18 };
+  // Each market's own decimals (markets.json): USDT/USDC on Base, Arbitrum, Polygon and Solana have 6
+  var DEC = { ETH: 18, BNB: 18, SOL: 9, USDT: 6, "USDT-BSC": 18, "USDC-BSC": 18, "ETH-BASE": 18, "USDC-BASE": 6, "ETH-ARB": 18,
+    "USDT-ARB": 6, "USDC-ARB": 6, POL: 18, "USDT-POL": 6, "USDC-POL": 6, "USDC-SOL": 6 };
   var SPAN = 120;   // chart intervals across the chart, at most
   var pro = { base: "XMZ", coin: "ETH", tf: "1h", rendered: false, timer: null, chart: null, candles: null, dots: null, vol: null, ext: null, noir: null, range: null,
     unit: "USD", kind: "auto", prints: {}, history: {}, shown: [], cds: [], noirLine: [], drawn: "trades", sub: "", loads: 0, usd: {}, gen: 0 };
@@ -220,8 +273,8 @@
   function fmt(n, d) { if (!isFinite(n)) return "0"; var s = n.toFixed(d); return s.indexOf(".") >= 0 ? s.replace(/0+$/, "").replace(/\.$/, "") : s; }
   function places(p) { return p > 0 ? Math.min(14, Math.max(2, 3 - Math.floor(Math.log(p) / Math.LN10))) : 2; }
   function price(p) { return fmt(p, places(p)); }
-  // The coin's smallest unit: wei (18 decimals), or lamports on Solana (9)
-  function wei(hex) { return parseInt(hex, 16) / (pro.coin === "USDT" ? 1e6 : pro.coin === "SOL" ? 1e9 : 1e18); }
+  // The coin's smallest unit: wei (18 decimals), lamports on Solana (9), or the token's own (USDT on Solana: 6)
+  function wei(hex) { return parseInt(hex, 16) / Math.pow(10, DEC[pro.coin] || 18); }
   function coinOf(l) { return UTXO[pro.coin] ? Number(l.coin) / 1e8 : wei(l.value); }
   function coins(atoms) { return Number(atoms) / ATOMS[pro.base]; }
   // The relays' name of the selected market ("ETH/XMZ", "BNB/XMR"), and of another coin's in the same base
@@ -237,7 +290,8 @@
   // ---- The price chart. The same rules as the wallet's chart (components/dexExchange.js there):
   // one dot per swap sized by its XMZ while intervals hold one swap or none, candles once they hold
   // several; in USD across every pair (each swap at its coin's USD price then) or in the pair's coin.
-  function isUsdt(c) { return c === "USDT" || c === "USDT-BSC"; }
+  var STABLE = { USDT: 1, "USDT-BSC": 1, "USDC-BSC": 1, "USDC-BASE": 1, "USDT-ARB": 1, "USDC-ARB": 1, "USDT-POL": 1, "USDC-POL": 1, "USDC-SOL": 1 };
+  function isUsdt(c) { return STABLE[c] === 1; }   // a dollar stablecoin (USDT or USDC on any chain)
   function coinName(c) { return c === "USDT-BSC" ? "USDT" : c; }
   // The coin's USD price at `at`: the last hourly price at or before it (the first one for older
   // times, the price now for the newest hour); 1 for USDT; null when unknown
@@ -605,9 +659,10 @@
   $("mode-pro").addEventListener("click", function () { setMode("pro"); if (history.replaceState) history.replaceState(null, "", "#pro"); });
   // Shareable deep link: /dex/#pro opens the market view.
   // #pro opens the order book; #pro-ETH (or -BNB, -SOL, -USDT, -USDT-BSC) also picks the XMZ pair,
-  // #pro-XMR-BNB (or -XMR-SOL, -XMR-USDT, -XMR-USDT-BSC) a Monero pair
+  // #pro-XMR-BNB (or -XMR-SOL, -XMR-USDT, -XMR-USDT-BSC) a Monero pair. A coin not in MARKETS (#pro-BTC,
+  // or a prepared market still switched off, #pro-USDC-ARB) opens the order book on the default pair.
   function fromHash() {
-    var m = /^#pro(?:-(XMR-)?([A-Z]{3,4}(?:-BSC)?))?$/.exec(location.hash);
+    var m = /^#pro(?:-(XMR-)?([A-Z]{3,4}(?:-[A-Z]{3,4})?))?$/.exec(location.hash);
     var base = m && m[1] ? "XMR" : "XMZ";
     if (m && m[2] && MARKETS[base].indexOf(m[2]) >= 0 && (m[2] !== pro.coin || base !== pro.base)) { pro.base = base; pro.coin = m[2]; if (pro.rendered) show(); else syncPair(); }
     return m ? "pro" : "simple";

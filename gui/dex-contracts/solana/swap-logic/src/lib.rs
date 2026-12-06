@@ -52,6 +52,20 @@ pub fn check_relay_fee(fee: u64, value: u64) -> Result<(), SwapError> {
     Ok(())
 }
 
+/// The highest protocol fee a program version may charge: 1% (100 basis points).
+pub const MAX_FEE_BPS: u64 = 100;
+
+/// Version 2: the protocol fee a successful claim of `value` keeps, `bps` basis points of it,
+/// rounded down. A refund never pays it.
+pub fn protocol_fee(value: u64, bps: u64) -> u64 {
+    ((value as u128) * (bps as u128) / 10_000) as u64
+}
+
+/// Version 2 relayed claim: the relayer's fee comes out of what is left after the protocol fee.
+pub fn check_relay_fee_after_protocol(fee: u64, value: u64, bps: u64) -> Result<(), SwapError> {
+    check_relay_fee(fee, value - protocol_fee(value, bps))
+}
+
 // --- Host/client reference ed25519 commitment (NOT compiled for the Solana target) ------
 // A secret `s` is an ed25519 scalar; its commitment is the compressed point `s*B`, the
 // SAME group as the XMZ side. On-chain the program computes the equivalent with the
@@ -118,6 +132,19 @@ mod tests {
         let pb = CompressedEdwardsY(commit(&b).unwrap()).decompress().unwrap();
         assert_eq!(commit(&s).unwrap(), (pa + pb).compress().to_bytes());
         assert!(combine_shares(&[0xff; 32], &b).is_none(), "rejects a non-canonical share");
+    }
+    #[test] fn protocol_fee_rounds_down_and_never_overflows() {
+        assert_eq!(protocol_fee(1_000_000_000, 30), 3_000_000);   // 1 SOL -> 0.003 SOL
+        assert_eq!(protocol_fee(333, 30), 0);
+        assert_eq!(protocol_fee(334, 30), 1);
+        assert_eq!(protocol_fee(u64::MAX, MAX_FEE_BPS), u64::MAX / 100);
+        assert_eq!(protocol_fee(12345, 0), 0);
+    }
+    #[test] fn relay_fee_fits_after_the_protocol_fee() {
+        // 10_000 units at 0.3%: 30 to the protocol, at most 9_970 to the relayer
+        assert_eq!(check_relay_fee_after_protocol(9_970, 10_000, 30), Ok(()));
+        assert_eq!(check_relay_fee_after_protocol(9_971, 10_000, 30), Err(SwapError::FeeTooHigh));
+        assert_eq!(check_relay_fee_after_protocol(0, u64::MAX, MAX_FEE_BPS), Ok(()));
     }
     #[test] fn set_ready_rules() {
         assert_eq!(check_set_ready(Stage::Pending, 100, 200), Ok(()));

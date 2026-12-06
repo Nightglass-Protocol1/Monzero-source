@@ -27,14 +27,51 @@
     ? { id: 501000103, name: "Solana (local test)", control: null, sol: true, rpc: "http://127.0.0.1:18899", tx: "https://solscan.io/tx/" }
     : { id: 501000102, name: "Solana Devnet (test network)", control: null, sol: true, rpc: "https://api.devnet.solana.com", tx: "https://solscan.io/tx/", txEnd: "?cluster=devnet" };
   // USDT on BNB Smart Chain (BEP-20 BSC-USD): its own market and limits, traded on chain 56 (`net`)
+  // `sponsored`: a relay may pay this market's network fees (USDT on BNB Smart Chain and on Solana only);
+  // `gas`: the chain's coin that pays a token market's fees; `sym`, `label`: the token's name in messages
   if (!TEST) CHAINS["USDT-BSC"] = { id: 100000056, net: 56, name: "BNB Smart Chain (USDT)", control: "bnb-usdt-v2-mainnet", tx: "https://bscscan.com/tx/",
-                                   evmToken: { address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 }, add: CHAINS.BNB.add };
+                                   evmToken: { address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 }, add: CHAINS.BNB.add,
+                                   gas: "BNB", sym: "USDT", label: "USDT (BNB Chain)", sponsored: true };
   // USDT on Solana (SPL): its own market and limits; the wallet's Solana trade account holds it.
   // On a local copy, ?usdt=<mint> with ?sol=local trades a test mint on the local validator.
   if (!TEST) CHAINS.USDT = { id: 501000201, name: "Solana (USDT)", control: "sol-usdt-v2-mainnet", sol: true, rpc: "https://solana-rpc.publicnode.com", tx: "https://solscan.io/tx/",
-                             token: { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 } };
+                             token: { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 }, sym: "USDT", label: "USDT (Solana)", sponsored: true };
   else (function () { var m = /[?&]usdt=([1-9A-HJ-NP-Za-km-z]{32,44})/.exec(location.search);
-    if (m && /[?&]sol=local/.test(location.search)) CHAINS.USDT = { id: 501000203, name: "Solana USDT (local test)", control: null, sol: true, rpc: "http://127.0.0.1:18899", tx: "https://solscan.io/tx/", token: { mint: m[1], decimals: 6 } }; })();
+    if (m && /[?&]sol=local/.test(location.search)) CHAINS.USDT = { id: 501000203, name: "Solana USDT (local test)", control: null, sol: true, rpc: "http://127.0.0.1:18899", tx: "https://solscan.io/tx/", token: { mint: m[1], decimals: 6 }, sym: "USDT", label: "USDT (Solana)", sponsored: true }; })();
+  // Prepared markets (website/dex/markets.json): no swap contract is pinned and no signed control
+  // document exists for them yet, so loadLimits finds no /dex/control/<name>.json and checks() refuses
+  // every offer and take ("not open right now"). dex.js lists none of them until MZ_DEX_PREPARED
+  // switches it on, so the market view never picks one. Relays sponsor no fees for any of them.
+  if (!TEST) (function () {
+    var BASE = { chainId: "0x2105", chainName: "Base", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+                 rpcUrls: ["https://mainnet.base.org"], blockExplorerUrls: ["https://basescan.org"] };
+    var ARB = { chainId: "0xa4b1", chainName: "Arbitrum One", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+                rpcUrls: ["https://arb1.arbitrum.io/rpc"], blockExplorerUrls: ["https://arbiscan.io"] };
+    var POLY = { chainId: "0x89", chainName: "Polygon", nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
+                 rpcUrls: ["https://polygon-rpc.com"], blockExplorerUrls: ["https://polygonscan.com"] };
+    function evm(id, net, name, control, tx, add, gas, label, token) {
+      var c = { id: id, net: net, name: name, control: control, tx: tx, add: add, gas: gas, label: label };
+      if (token) { c.evmToken = { address: token[0], decimals: token[1] }; c.sym = label.split(" ")[0]; }
+      return c;
+    }
+    CHAINS["USDC-BSC"] = evm(200000056, 56, "BNB Smart Chain (USDC)", "bnb-usdc-mainnet", "https://bscscan.com/tx/", CHAINS.BNB.add, "BNB", "USDC (BNB Chain)",
+                             ["0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", 18]);
+    CHAINS["ETH-BASE"] = evm(8453, 8453, "Base", "base-mainnet", "https://basescan.org/tx/", BASE, "ETH", "ETH (Base)");
+    CHAINS["USDC-BASE"] = evm(200008453, 8453, "Base (USDC)", "base-usdc-mainnet", "https://basescan.org/tx/", BASE, "ETH", "USDC (Base)",
+                              ["0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6]);
+    CHAINS["ETH-ARB"] = evm(42161, 42161, "Arbitrum One", "arb-mainnet", "https://arbiscan.io/tx/", ARB, "ETH", "ETH (Arbitrum)");
+    CHAINS["USDT-ARB"] = evm(100042161, 42161, "Arbitrum One (USDT)", "arb-usdt-mainnet", "https://arbiscan.io/tx/", ARB, "ETH", "USDT (Arbitrum)",
+                             ["0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", 6]);
+    CHAINS["USDC-ARB"] = evm(200042161, 42161, "Arbitrum One (USDC)", "arb-usdc-mainnet", "https://arbiscan.io/tx/", ARB, "ETH", "USDC (Arbitrum)",
+                             ["0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6]);
+    CHAINS.POL = evm(137, 137, "Polygon", "pol-mainnet", "https://polygonscan.com/tx/", POLY, "POL", "POL (Polygon)");
+    CHAINS["USDT-POL"] = evm(100000137, 137, "Polygon (USDT)", "pol-usdt-mainnet", "https://polygonscan.com/tx/", POLY, "POL", "USDT (Polygon)",
+                             ["0xc2132D05D31c914a87C6611C10748AEb04B58e8F", 6]);
+    CHAINS["USDC-POL"] = evm(200000137, 137, "Polygon (USDC)", "pol-usdc-mainnet", "https://polygonscan.com/tx/", POLY, "POL", "USDC (Polygon)",
+                             ["0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6]);
+    CHAINS["USDC-SOL"] = { id: 501000301, name: "Solana (USDC)", control: "sol-usdc-mainnet", sol: true, rpc: "https://solana-rpc.publicnode.com", tx: "https://solscan.io/tx/",
+                           token: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6 }, sym: "USDC", label: "USDC (Solana)" };
+  })();
   // On an Android phone the wallet is the Monzero app on the same phone: its DEX link answers on
   // the same loopback ports, and it asks the user through notifications (connect, password, approve)
   var PHONE = /Android/i.test(navigator.userAgent || "");
@@ -76,6 +113,9 @@
   function tok() { var c = chain(); return !!(c && c.token); }
   function evmTok() { var c = chain(); return !!(c && c.evmToken); }
   function dec() { return tok() ? chain().token.decimals : evmTok() ? chain().evmToken.decimals : sol() ? 9 : 18; }
+  // The token's symbol (USDT, USDC) and its name with its chain, for messages
+  function sym() { var c = chain(); return (c && c.sym) || st.coin; }
+  function label() { var c = chain(); return (c && c.label) || st.coin; }
   // The new Android app (Monzero Wallet, org.monzero.app, 0.1.0-beta3 or later) trades from its OWN
   // wallets: its hello says appWallets. The page then connects no MetaMask or Phantom, pays nothing in
   // itself, and every swap it asks for is confirmed in the app. Older wallets (desktop, Android
@@ -365,7 +405,7 @@
     var acct = payIn();
     if (!acct) return Promise.reject(new Error("The wallet has not shown its " + st.coin + " trade account yet. Wait a moment and try again."));
     var held = sol() ? solBalance(acct) : onChain().then(function () { return eth("eth_getBalance", [acct, "latest"]); }).then(function (h) { return BigInt(h); });
-    var coin = tok() ? "SOL" : evmTok() ? "BNB" : st.coin, places = tok() ? 9 : evmTok() ? 18 : dec();
+    var coin = tok() ? "SOL" : evmTok() ? chain().gas || "BNB" : st.coin, places = tok() ? 9 : evmTok() ? 18 : dec();
     return held.then(function (have) {
       var missing = need - have;
       if (missing <= 0n) return null;
@@ -380,7 +420,7 @@
     return tokenBalance(acct).then(function (have) {
       var missing = need - have;
       if (missing <= 0n) return null;
-      say(own() + " will ask you to send " + fromUnits(missing, dec(), 6) + " USDT to your trade account in the Monzero wallet.");
+      say(own() + " will ask you to send " + fromUnits(missing, dec(), 6) + " " + sym() + " to your trade account in the Monzero wallet.");
       return pay(acct, missing, true);
     });
   }
@@ -394,7 +434,7 @@
     return onChain().then(function () { return eth("eth_call", [{ to: t.address, data: "0x70a08231" + pad(acct) }, "latest"]); }).then(function (h) {
       var missing = need - BigInt(h);
       if (missing <= 0n) return null;
-      say("MetaMask will ask you to send " + fromUnits(missing, t.decimals, 6) + " USDT (BNB Smart Chain) to your trade account in the Monzero wallet.");
+      say("MetaMask will ask you to send " + fromUnits(missing, t.decimals, 6) + " " + label() + " to your trade account in the Monzero wallet.");
       return eth("eth_sendTransaction", [{ from: st.link.account, to: t.address, data: "0xa9059cbb" + pad(acct) + pad(missing.toString(16)) }]).then(function (tx) {
         st.paying = tx;
         say("Payment sent from MetaMask. Waiting for the network to confirm it (usually seconds)…");
@@ -410,6 +450,9 @@
   function sponsored() {
     if (st.sponsor === undefined) st.sponsor = fetch("/dex/relay.php?what=sponsor", { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
+    // Only the markets marked `sponsored` (USDT on BNB Smart Chain and on Solana): no relay pays for USDC or the other chains
+    var c = chain();
+    if (!c || !c.sponsored) return Promise.resolve(false);
     return st.sponsor.then(function (i) { return tok() ? !!(i && i.solLockFee && i.solClaimFee) : evmTok() ? !!(i && i.bscClaimFee) : false; });
   }
   function fundFor(owner, value) {
@@ -906,7 +949,10 @@
   }
   // What the app's own wallets hold, as the app tells it (names and balances; XMZ only while that wallet is open in the app)
   function appFactsHTML(s, c) {
-    var aw = s.appWallets || {}, net = sol() ? "SOL" : (c.id === 56 || c.id === 97 || evmTok()) ? "BNB" : "ETH", x = aw.XMZ, o = aw[net];
+    var aw = s.appWallets || {}, net = sol() ? "SOL" : c.gas || ((c.id === 56 || c.id === 97) ? "BNB" : "ETH"), x = aw.XMZ;
+    // The app's own wallets are Ethereum, BNB Smart Chain and Solana wallets: its "ETH" wallet's
+    // balance is Ethereum's, not Base's or Arbitrum's. Those chains have no app wallet (yet).
+    var walletChain = sol() || [1, 56, 97, 11155111].indexOf(c.net || c.id) >= 0, o = walletChain ? aw[net] : null;
     function line(label, wl, unit) {
       if (!wl) return "<li><span>" + label + "</span><strong>no wallet in the app yet</strong></li>";
       // XMZ: the balance the app last saw; other networks: read by the app from the chain, per coin
@@ -914,9 +960,10 @@
       return "<li><span>" + label + "</span><strong>" + esc(wl.name || "") + (bal ? " · " + esc(bal) + " " + unit + (wl.old ? " (when last open)" : "") : "") + "</strong></li>";
     }
     return '<ul class="relay-facts"><li><span>Monzero Wallet app</span><strong>connected' + (st.link && st.link.remote && st.remote ? " · on your phone (code " + esc(st.remote.code) + ")" : "") + "</strong></li>" +
-      line("XMZ wallet", x, "XMZ") + line(esc(st.coin) + " wallet", o || null, st.coin === "USDT-BSC" ? "USDT" : st.coin) +
+      line("XMZ wallet", x, "XMZ") + line(esc(st.coin) + " wallet", o || null, sym()) +
       "<li><span>Network</span><strong>" + esc(c.name) + "</strong></li></ul>" +
-      (o ? "" : '<p class="tp-note">Open the app, tap Swap and pick ' + esc(st.coin) + " there: it tells you which wallet is missing and can create it.</p>");
+      (o ? "" : walletChain ? '<p class="tp-note">Open the app, tap Swap and pick ' + esc(st.coin) + " there: it tells you which wallet is missing and can create it.</p>"
+        : '<p class="tp-note">The Monzero Wallet app has no wallet on ' + esc(c.name) + " yet.</p>");
   }
   function render() {
     var h = "", c = chain();
@@ -926,7 +973,7 @@
       h = PHONE && appMode() ? '<p class="pro-order-lede">Monero (XMR) pairs are not in the Monzero Wallet app yet. Trade them in the Monzero desktop wallet (Linux or Windows): open <em>Exchange</em> and pick the XMR pair.</p>' +
         '<div class="swap-reveal-cta"><a class="button secondary" href="/download/">Get the desktop wallet</a></div>'
         : PHONE ? '<p class="pro-order-lede">Your Monzero wallet app does not trade Monero pairs yet. Update it to the newest version (it adds a Monero trading wallet), then connect again.</p>' +
-        '<div class="swap-reveal-cta"><a class="button primary" href="/download/#android">Update the app</a></div>' : '<p class="pro-order-lede">Trade XMR for ' + esc(st.coin === "USDT-BSC" ? "USDT (BNB Chain)" : st.coin === "USDT" ? "USDT (Solana)" : st.coin) +
+        '<div class="swap-reveal-cta"><a class="button primary" href="/download/#android">Update the app</a></div>' : '<p class="pro-order-lede">Trade XMR for ' + esc(label()) +
         ' in the <strong>Monzero wallet</strong> for Linux or Windows (v1.3.8 or later): open <em>Exchange</em> and pick the XMR pair. The wallet runs Monero\'s own wallet program for the XMR side; nobody holds your coins.</p>' +
         '<p class="tp-note">On a computer, Monero pairs are traded in the wallet itself; on a phone, from this page with the Monzero app. An XMR lock needs 10 Monero blocks and is checked by independent Monero nodes, so a trade takes about 40 to 60 minutes.</p>' +
         '<div class="swap-reveal-cta"><a class="button primary" href="/download/">Get the wallet</a><a class="button secondary" href="/swaps/">How swaps work</a></div>';
@@ -1005,7 +1052,8 @@
         : "One more step: your Monzero wallet asks you to choose a trading password.") + '</p>' +
         (w.keysBusy ? "" : '<button class="button primary" type="button" data-act="unlock">' + (w.keysExist ? "Unlock in the wallet" : "Set it up in the wallet") + "</button>");
       else if (live) h += tradeHTML(t);
-      else if ((tok() || evmTok()) && (!mkt(s) || !canUsdt())) h += '<p class="tp-note">Trading USDT needs the newest Monzero wallet (Linux v1.3.3 or Android 1.1.10). <a href="/download/">Download it</a>, then connect again.</p>';
+      else if (!c.sponsored && (tok() || evmTok() || c.gas) && !mkt(s)) h += '<p class="tp-note">Your Monzero wallet does not trade ' + esc(label()) + ' yet.</p>';
+      else if (c.sponsored && (!mkt(s) || !canUsdt())) h += '<p class="tp-note">Trading USDT needs the newest Monzero wallet (Linux v1.3.3 or Android 1.1.10). <a href="/download/">Download it</a>, then connect again.</p>';
       else {
         var lim = st.limits[st.coin];
         h += '<div class="tp-side" role="group"><button type="button" data-act="side" data-side="buy" class="' + (st.side === "buy" ? "on" : "") + '">Buy ' + TK() + '</button>' +

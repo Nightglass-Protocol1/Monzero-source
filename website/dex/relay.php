@@ -41,7 +41,10 @@ switch ($what) {
     case 'prints':
     case 'candles':
         if (!is_string($pair) || !in_array($pair, ['ETH/XMZ', 'BNB/XMZ', 'SOL/XMZ', 'USDT/XMZ', 'USDT-BSC/XMZ', 'BTC/XMZ', 'LTC/XMZ',
-            'BNB/XMR', 'USDT-BSC/XMR', 'SOL/XMR', 'USDT/XMR', 'ETH/XMR'], true)) relayFail(400, 'unknown pair');
+            'BNB/XMR', 'USDT-BSC/XMR', 'SOL/XMR', 'USDT/XMR', 'ETH/XMR',
+            // Prepared markets (not shown on the site until switched on in /dex/dex.js; reads only)
+            'USDC-BSC/XMZ', 'ETH-BASE/XMZ', 'USDC-BASE/XMZ', 'ETH-ARB/XMZ', 'USDT-ARB/XMZ', 'USDC-ARB/XMZ', 'POL/XMZ', 'USDT-POL/XMZ', 'USDC-POL/XMZ', 'USDC-SOL/XMZ',
+            'USDC-BSC/XMR', 'ETH-BASE/XMR', 'USDC-BASE/XMR', 'ETH-ARB/XMR', 'USDT-ARB/XMR', 'USDC-ARB/XMR', 'POL/XMR', 'USDT-POL/XMR', 'USDC-POL/XMR', 'USDC-SOL/XMR'], true)) relayFail(400, 'unknown pair');
         // Bitcoin and Litecoin offers are kept apart from the EVM ones (amount in satoshis/litoshis)
         $utxo = $pair === 'BTC/XMZ' || $pair === 'LTC/XMZ';
         $path = ($utxo && $what === 'listings') ? '/v1/utxo/listings' : '/v1/' . $what;
