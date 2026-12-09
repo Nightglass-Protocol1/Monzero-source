@@ -206,6 +206,43 @@ function v1NetworkObservation(): array {
     });
 }
 
+// Network hashrate measured from the chain: the work of the newest V1_HASHRATE_BLOCKS blocks (sum of
+// their difficulties) over the time they took. Difficulty / 120 s alone lags badly when miners join
+// or leave (2026-12-09: it read 3.15 MH/s while blocks came every ~8 minutes at ~1 MH/s).
+const V1_HASHRATE_BLOCKS = 30;   // about an hour at the 120-second target
+
+function v1HashrateFromHeaders(array $headers): ?float {
+    if (count($headers) < 2) return null;
+    usort($headers, static fn($a, $b) => $a['height'] <=> $b['height']);
+    $span = $headers[count($headers) - 1]['timestamp'] - $headers[0]['timestamp'];
+    if ($span <= 0) return null;
+    $work = 0.0;
+    foreach (array_slice($headers, 1) as $h) $work += (float)$h['difficulty'];
+    return $work / $span;
+}
+
+// ['hashrate' => H/s or null, 'blocks' => headers used, 'seconds' => their span]; cached 60 s.
+function v1NetworkHashrate(): array {
+    return v1Cached('network-hashrate', 60, static function (): array {
+        $tip = v1NetworkObservation()['value']['tip']['height'];
+        $start = max(0, $tip - V1_HASHRATE_BLOCKS);
+        $range = v1Rpc('get_block_headers_range', ['start_height' => $start, 'end_height' => $tip]);
+        $headers = array_map('v1Header', $range['headers'] ?? []);
+        if (count($headers) !== $tip - $start + 1) throw new RuntimeException('Missing block headers');
+        $rate = v1HashrateFromHeaders($headers);
+        return ['hashrate' => $rate === null ? null : round($rate, 2), 'blocks' => count($headers) - 1,
+            'seconds' => max(array_column($headers, 'timestamp')) - min(array_column($headers, 'timestamp')), 'height' => $tip + 1];
+    });
+}
+
+// The measured rate, else difficulty / target when the chain gives no usable span.
+function v1HashrateOrFallback(int|string $difficulty): float {
+    try { $m = v1NetworkHashrate()['value']['hashrate']; } catch (Throwable $e) { $m = null; }
+    return $m !== null ? (float)$m : (float)$difficulty / V1_TARGET_SECONDS;
+}
+
+const V1_HASHRATE_METHOD = 'work of the newest 30 blocks (sum of their difficulties) divided by the seconds they took; an estimate from the chain, not a count of miners';
+
 // Reviewed site catalogs are read from disk with a size bound; they never contain secrets.
 function v1Catalog(string $relative, string $schema): array {
     $path = dirname(__DIR__, 2) . '/' . $relative;
@@ -345,8 +382,11 @@ function v1PoolBlocks(): array {
         if (!is_array($b) || !v1Uint($b['height'] ?? null) || !v1Hash($b['hash'] ?? null)) throw new V1PoolUnavailable('Pool data malformed');
         $blocks[$b['height']] = $b['hash'];
     }
-    $rate = $data['pool']['hashrate'] ?? null;
-    return ['blocks' => $blocks, 'hashrate' => is_int($rate) || is_float($rate) ? max(0.0, (float)$rate) : null];
+    // The block list holds shared (PPLNS) and solo blocks, so the hashrate is both sides together
+    $num = static fn($v): ?float => is_int($v) || is_float($v) ? max(0.0, (float)$v) : null;
+    $shared = $num($data['pool']['hashrate'] ?? null);
+    $solo = ($data['solo']['enabled'] ?? false) === true ? $num($data['solo']['hashrate'] ?? null) : 0.0;
+    return ['blocks' => $blocks, 'hashrate' => $shared === null ? null : $shared + ($solo ?? 0.0)];
 }
 
 function v1SoloMining(): array {

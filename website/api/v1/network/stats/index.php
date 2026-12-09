@@ -11,7 +11,7 @@ v1Reply([
     'top_block_timestamp' => $n['tip']['timestamp'],
     'top_block_reward_atomic' => $n['tip']['reward_atomic'],
     'difficulty' => (string)$n['difficulty'],
-    'hashrate_estimate' => round($n['difficulty'] / V1_TARGET_SECONDS, 2),
+    'hashrate_estimate' => round(v1HashrateOrFallback($n['difficulty']), 2),
     'target_block_seconds' => V1_TARGET_SECONDS,
     'synchronized' => $n['synchronized'],
     'tx_pool_size' => $n['tx_pool_size'],
