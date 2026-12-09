@@ -21,7 +21,7 @@ $s = $o['value'];
 $total = $s['to'] - $s['from'] + 1;
 $outside = count($s['outside']);
 $difficulty = (float)$s['difficulty'];
-$networkRate = $difficulty / V1_TARGET_SECONDS;
+$networkRate = v1HashrateOrFallback($s['difficulty']);   // measured from the newest blocks
 $share = static fn(int $n): float => round($n / $total * 100, 2);
 $data = [
     'window' => ['from_height' => $s['from'], 'to_height' => $s['to'], 'blocks' => $total,
@@ -34,7 +34,7 @@ $data = [
         'note' => 'Blocks the official pool did not find: solo miners or other pools. The chain does not say which.'],
     'network_hashrate_estimate' => round($networkRate, 2),
     'recent_outside_blocks' => array_slice(array_reverse($s['outside']), 0, 10),
-    'method' => 'Each block in the window is compared by hash with the official pool\'s found blocks (pool.monzero.org/api/stats). Hashrates are estimates: network = next-block difficulty / 120 s; outside the pool = network x the outside share of the window.',
+    'method' => 'Each block in the window is compared by hash with the official pool\'s found blocks (pool.monzero.org/api/stats). Hashrates are estimates: network = work of the newest 30 blocks / the seconds they took; outside the pool = network x the outside share of the window; the official pool\'s is its shared (PPLNS) and solo sides together.',
 ];
 if ($rate !== null) {
     $seconds = $difficulty / $rate;

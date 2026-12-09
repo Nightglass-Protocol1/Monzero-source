@@ -163,13 +163,27 @@ function tgFeedPool(array $config, int $now): bool {
     if (!is_array($last)) return false;
     $found = $pool['totalBlocks'] - (int)$last['total'];
     if ($found <= 0) return false;
+    return tgFeedSend($config, tgPoolText($stats, $last, $found, $height, $now, $config['bot_username'] ?: 'Monzero_bot'));
+}
+
+// The pool update's text. totalBlocks counts shared (PPLNS) and solo blocks, so the hashrate and
+// miners are both sides too (before 2026-12-09 only the shared side was shown).
+function tgPoolText(array $stats, array $last, int $found, int $height, int $now, string $bot): string {
+    $pool = $stats['pool'];
     $hours = max(1, (int)round(($now - (int)$last['at']) / 3600));
-    $rate = (float)($pool['hashrate'] ?? 0);
-    $rateText = $rate >= 1e6 ? round($rate / 1e6, 2) . ' MH/s' : ($rate >= 1e3 ? round($rate / 1e3, 1) . ' kH/s' : round($rate) . ' H/s');
+    $solo = ($stats['solo']['enabled'] ?? false) === true ? $stats['solo'] : [];
+    $sharedRate = (float)($pool['hashrate'] ?? 0);
+    $soloRate = (float)($solo['hashrate'] ?? 0);
+    $rateText = static fn(float $r): string => $r >= 1e6 ? round($r / 1e6, 2) . ' MH/s' : ($r >= 1e3 ? round($r / 1e3, 1) . ' kH/s' : round($r) . ' H/s');
+    $sharedMiners = (int)($pool['miners'] ?? 0);
+    $soloMiners = (int)($solo['miners'] ?? 0);
+    $rateLine = $solo
+        ? 'Pool hashrate: ' . $rateText($sharedRate + $soloRate) . ' (shared ' . $rateText($sharedRate) . " from $sharedMiners miners, solo " . $rateText($soloRate) . " from $soloMiners)"
+        : 'Pool hashrate: ' . $rateText($sharedRate) . " from $sharedMiners miners";
     $text = "⛏ Monzero pool update\n\nBlocks found in the last $hours hours: " . number_format($found) . ($height > (int)$last['height'] ? ' (heights ' . number_format((int)$last['height'] + 1) . '–' . number_format($height) . ')' : '')
-        . "\nPool hashrate: $rateText from " . (int)($pool['miners'] ?? 0) . ' miners'
-        . "\n\nMine with the pool: https://pool.monzero.org/\nAlerts for your rigs: t.me/" . ($config['bot_username'] ?: 'Monzero_bot');
-    return tgFeedSend($config, $text);
+        . "\n$rateLine"
+        . "\n\nMine with the pool: https://pool.monzero.org/\nAlerts for your rigs: t.me/" . $bot;
+    return $text;
 }
 
 // ---- New DEX offers ---------------------------------------------------------------------------

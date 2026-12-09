@@ -37,6 +37,14 @@ function updateStats(info, latestHeader = null) {
   $('#stat-height').textContent = number.format(info.height || 0);
   $('#stat-difficulty').textContent = number.format(info.difficulty || 0);
   $('#stat-hashrate').textContent = `${number.format(Math.round((info.difficulty || 0) / (info.target || 120)))} H/s estimated`;
+  // Difficulty / 120 lags when miners join or leave; prefer the rate measured over the newest blocks
+  fetch('/api/v1/network/hashrate/', { cache: 'no-store', credentials: 'omit' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      const rate = Number(j && j.data && j.data.hashrate_estimate);
+      if (Number.isFinite(rate) && rate > 0) $('#stat-hashrate').textContent = `${number.format(Math.round(rate))} H/s estimated`;
+    })
+    .catch(() => {});
   $('#stat-transactions').textContent = number.format(info.tx_count || 0);
   $('#stat-connections').textContent = info.restricted
     ? 'HIDDEN'

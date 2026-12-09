@@ -5,7 +5,7 @@
 <section><h2>Endpoints</h2><div class="table-scroll"><table><caption>API v1 endpoints</caption><thead><tr><th scope="col">Path</th><th scope="col">Returns</th></tr></thead><tbody>
 <tr><td><code>/api/v1/</code></td><td>Version and endpoint list.</td></tr>
 <tr><td><code>/api/v1/network/stats/</code></td><td><code>height</code> (block count), top block height, hash, timestamp and reward, <code>difficulty</code>, <code>hashrate_estimate</code>, target block time, <code>synchronized</code>, <code>tx_pool_size</code>.</td></tr>
-<tr><td><code>/api/v1/network/hashrate/</code></td><td><code>hashrate_estimate</code> in H/s: next-block difficulty ÷ 120 seconds. An estimate from difficulty, not a measurement of miners.</td></tr>
+<tr><td><code>/api/v1/network/hashrate/</code></td><td><code>hashrate_estimate</code> in H/s: the work of the newest 30 blocks (sum of their difficulties) ÷ the seconds they took, with <code>window_blocks</code>, <code>window_seconds</code> and the older <code>difficulty_hashrate</code> (next-block difficulty ÷ 120 s). An estimate from the chain, not a count of miners.</td></tr>
 <tr><td><code>/api/v1/network/difficulty/</code></td><td>Next-block difficulty and the top block's difficulty.</td></tr>
 <tr><td><code>/api/v1/supply/</code></td><td>Exact supply from the chain: <code>circulating_supply</code> and <code>total_supply</code> (decimal XMZ strings, also in atomic units), <code>max_supply</code> (null: tail emission) and <code>height</code>. Circulating leaves out the rewards of the newest 60 blocks, which are still locked.</td></tr>
 <tr><td><code>/api/v1/supply/circulating/</code>, <code>/api/v1/supply/total/</code></td><td>The same figures as a plain number (text/plain), the format CoinGecko and CoinMarketCap ask for.</td></tr>
