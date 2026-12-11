@@ -29,10 +29,6 @@
    "Documentation"
   ],
   [
-   "/games/",
-   "Games"
-  ],
-  [
    "/community/",
    "Community"
   ]
@@ -230,16 +226,6 @@
    [
     "/terms/",
     "Website Terms"
-   ]
-  ],
-  "Games": [
-   [
-    "/games/",
-    "All games"
-   ],
-   [
-    "https://zero.monzero.org/",
-    "Zero"
    ]
   ],
   "Community": [
