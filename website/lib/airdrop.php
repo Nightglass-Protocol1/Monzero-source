@@ -464,20 +464,25 @@ function adProve(string $rawAddress, string $message, string $signature, ?string
     $u->execute([adHash($token), $at, $p['id'], $at]);
     if ($u->rowCount() !== 1) return ['error' => 'This signature was already used. Get a new message and sign it.'];
     // Until the first proof anybody could have used the entry: the browsers seen so far say nothing
-    // about its owner, so they must not get it disqualified later.
-    if ($first) $db->prepare("DELETE FROM participant_seen WHERE participant_id = ? AND kind IN ('device', 'fp')")->execute([$p['id']]);
-    adParticipantLog((int)$p['id'], 'owner', 'proved ownership', $first ? 'first proof: earlier dashboard token and browser links dropped' : 'new dashboard token');
+    // about its owner, so they must not get it disqualified later. A linked Telegram account can be a
+    // stranger's too: the owner links their own again.
+    if ($first) {
+        $db->prepare("DELETE FROM participant_seen WHERE participant_id = ? AND kind IN ('device', 'fp')")->execute([$p['id']]);
+        $db->prepare("DELETE FROM progress WHERE participant_id = ? AND task = 'telegram'")->execute([$p['id']]);
+        $db->prepare('UPDATE participants SET telegram_id = NULL WHERE id = ?')->execute([$p['id']]);
+    }
+    adParticipantLog((int)$p['id'], 'owner', 'proved ownership', $first ? 'first proof: earlier dashboard token, browser links and Telegram account dropped' : 'new dashboard token');
     adSeen((int)$p['id'], $ipHash, $deviceHash, $fpHash);
     return ['participant' => adParticipantById((int)$p['id']), 'token' => $token];
 }
 
 // Code for the Telegram bot link. The link goes through t.me and stays in the chat, so it never
 // carries the dashboard token: this code can only link a Telegram account to the entry, lasts 30 to
-// 60 minutes, and stops working once an account is linked. 8 hex digits of entry id + 96-bit MAC.
+// 60 minutes, and stops working once an account is linked or the owner proves the address. 8 hex digits of entry id + 96-bit MAC.
 const AD_TG_CODE_SLOT = 1800;
 function adTelegramCode(array $p, ?int $now = null): string {
     $slot = intdiv($now ?? time(), AD_TG_CODE_SLOT);
-    return sprintf('%08x', (int)$p['id']) . substr(hash_hmac('sha256', "telegram:{$p['id']}:" . (string)($p['telegram_id'] ?? '') . ":$slot", adSecret()), 0, 24);
+    return sprintf('%08x', (int)$p['id']) . substr(hash_hmac('sha256', "telegram:{$p['id']}:" . (string)($p['telegram_id'] ?? '') . ":$slot" . (isset($p['verified_at']) ? ":{$p['verified_at']}" : ''), adSecret()), 0, 24);
 }
 function adParticipantByTelegramCode(string $code, ?int $now = null): ?array {
     $now ??= time();
