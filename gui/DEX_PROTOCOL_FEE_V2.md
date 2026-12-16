@@ -38,7 +38,7 @@ The Ledger never signs anything for the DEX and needs no gas money.
 
 ### EVM: `contracts/XmzSwapV2.sol`
 
-- Constructor `(treasury, feeBps)`; both `immutable`; `feeBps <= MAX_FEE_BPS = 100`.
+- Constructor `(treasury, feeBps, token)`; all `immutable`; `newSwap` takes only native coin or that `token`; `feeBps <= MAX_FEE_BPS = 100`.
 - `protocolFee(value) = value * FEE_BPS / 10000` (rounded down; tiny swaps pay 0).
 - `claim`: claimer gets `value - protocolFee`. `claimRelayer`: claimer gets
   `value - protocolFee - relayFee`; `relayFee <= value - protocolFee`.
