@@ -2,7 +2,7 @@
 somebody who entered the address first gets it back with a wallet signature, the other person loses
 it, and a signature works once, for one address, for an hour. Subaddresses are refused for new
 entries, and one network can only make a few entries a day."""
-import json,os,secrets,socket,subprocess,tempfile,time
+import json,os,secrets,socket,sqlite3,subprocess,tempfile,time
 from pathlib import Path
 import requests
 root=Path(__file__).resolve().parents[2];site=root/'website'
@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
   # A thief with an older entry registers Alice's address first
   assert post('register',ip='203.0.113.1',address=B,device=thief).status_code==200
   stolen=post('register',ip='203.0.113.1',address=A,device=dev()).json()['token'];assert stolen
+  # ... and links their own Telegram account to it, keeping a second linking code for later
+  tid=lambda:sqlite3.connect(private/'airdrop.sqlite').execute('SELECT telegram_id FROM participants WHERE address=?',(A,)).fetchone()[0]
+  code=post('status',token=stolen).json()['status']['tg_code'];pid=int(code[:8],16)
+  con=sqlite3.connect(private/'airdrop.sqlite');con.execute('UPDATE participants SET telegram_id=666 WHERE id=?',(pid,));con.commit();con.close();php('adAward',pid,'telegram')
   r=post('register',address=A,device=home).json();assert r=={'ok':True,'existing':True,'token':None},r   # no progress shown either
   # Alice signs and gets it; the thief's token is dead and the thief's browser no longer counts
   m=post('prove_start',address=A).json()['message'];sig=php('sign','alice',m)
@@ -58,6 +62,14 @@ with tempfile.TemporaryDirectory() as tmp:
   assert post('prove',address=B,message=m,signature=sig).status_code==400
   r=post('prove',address=A,message=m,signature=sig,device=home)
   assert r.status_code==200,r.text;mine=r.json()['token']
+  # The stranger's Telegram account is gone from the entry, and so is the code they kept
+  assert tid() is None,'a stranger\'s Telegram account stays linked to the owner\'s entry'
+  assert r.json()['status']['tasks']['telegram']=='todo' and php('adParticipantByTelegramCode',code) is None
+  assert php('adParticipantByTelegramCode',r.json()['status']['tg_code'])['id']==pid
+  # Proving it again later (a new device) keeps the owner's own Telegram account
+  con=sqlite3.connect(private/'airdrop.sqlite');con.execute('UPDATE participants SET telegram_id=7 WHERE id=?',(pid,));con.commit();con.close();php('adAward',pid,'telegram')
+  time.sleep(1.1);m=post('prove_start',address=A).json()['message'];sig=php('sign','alice',m);r=post('prove',address=A,message=m,signature=sig,device=home);mine=r.json()['token']
+  assert tid()==7 and r.json()['status']['tasks']['telegram']=='done'
   assert post('status',token=stolen).status_code==404 and post('status',token=mine,device=home).status_code==200
   r=post('prove',address=A,message=m,signature=sig);assert r.status_code==400 and 'already used' in r.json()['error'],r.text
   assert not post('status',token=mine,device=home).json()['status']['disqualified']
