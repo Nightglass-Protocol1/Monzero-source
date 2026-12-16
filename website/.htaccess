@@ -41,6 +41,10 @@ Options -Indexes
   <If "%{REQUEST_URI} =~ m#^/app(/|$)#">
     Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://chainquiry.com; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
   </If>
+  # Airdrop sign-in and API: never tell another page where the visitor came from.
+  <If "%{REQUEST_URI} =~ m#^/airdrop/(api|admin)\.php#">
+    Header always set Referrer-Policy "no-referrer"
+  </If>
   Header always set Permissions-Policy "camera=(), geolocation=(), microphone=()"
   Header always set Strict-Transport-Security "max-age=86400"
 </IfModule>
