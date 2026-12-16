@@ -82,7 +82,8 @@ if ($action === 'register' && $method === 'POST') {
     $res = adRegister(str_param($b, 'address', 120), str_param($b, 'ref', 8), adClientHash(), $device, $fp);
     if (isset($res['error'])) out(400, ['error' => $res['error']]);
     $p = $res['participant'];
-    if ($res['existing']) { adSeen((int)$p['id'], adClientHash(), $device, $fp); $p = adParticipantById((int)$p['id']) ?? $p; }
+    // An address is public, so typing one proves nothing: an existing entry is not marked as used from
+    // this browser here, or anyone could get it disqualified as a duplicate. Only its token does that.
     out(200, ['ok' => true, 'existing' => $res['existing'], 'token' => $res['token'], 'ref_code' => $p['ref_code'], 'status' => adStatus($p, !$res['existing'])]);
 }
 // The token is only taken from a POST body: in the address it would end up in access logs and history.
