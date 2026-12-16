@@ -11,7 +11,7 @@ header('Cache-Control: public, max-age=300');
 header('X-Content-Type-Options: nosniff');
 header('X-Monzero-Supply-Status: estimate-unverified-anchor');
 
-const NODE_RPC = 'http://node.monzero.org:6175/json_rpc';
+const NODE_RPC = 'https://node.monzero.org/json_rpc';
 const ANCHOR_BLOCKS = 10000;
 const ANCHOR_EMISSION = '188927562217236362';
 const MONEY_SUPPLY = '10000000000000000000';

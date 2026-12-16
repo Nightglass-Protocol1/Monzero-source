@@ -5,7 +5,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) { http_response_co
 // forwarded except a validated height or count. Responses use one envelope and error shape.
 
 const V1_SCHEMA = 'monzero-api-v1';
-const V1_NODE_RPC = 'http://node.monzero.org:6175';
+const V1_NODE_RPC = 'https://node.monzero.org';
 const V1_SOURCE = 'node.monzero.org public node';
 const V1_MAX_RESPONSE_BYTES = 1048576;
 const V1_TARGET_SECONDS = 120;
@@ -101,7 +101,7 @@ function v1Transport(string $body, string $path = '/json_rpc'): array {
         curl_setopt_array($curl, [
             CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTP,
+            CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$response): int {
                 if (strlen($response) + strlen($chunk) > V1_MAX_RESPONSE_BYTES) return 0;
                 $response .= $chunk;

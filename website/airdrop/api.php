@@ -7,6 +7,7 @@ require dirname(__DIR__) . '/lib/airdrop.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
 
 function out(int $code, array $body): never { http_response_code($code); echo json_encode($body, JSON_UNESCAPED_SLASHES); exit; }
 function body(): array { $raw = (string)file_get_contents('php://input', false, null, 0, 16385); $j = json_decode($raw, true); return is_array($j) ? $j : []; }
@@ -20,7 +21,8 @@ $live = adLive($now);   // needs enabled + a budget + a real end date
 
 // ---- Admin actions (gated by a shared secret from the config) ----
 if (str_starts_with($action, 'admin.')) {
-    $given = (string)($_SERVER['HTTP_X_AIRDROP_ADMIN'] ?? $_GET['key'] ?? '');
+    // Header only: a key in the address would end up in access logs and browser history.
+    $given = (string)($_SERVER['HTTP_X_AIRDROP_ADMIN'] ?? '');
     $reviewer = adAdminAuth($given);
     if ($reviewer === null) out(401, ['error' => 'Unauthorized']);
     $db = adDb();
@@ -51,6 +53,8 @@ if ($action === 'config') {
     foreach (adReviewTasks() as $rt) $rewards[$rt] = adRewardXmz($rt);
     $b = adBudget();
     out(200, ['enabled' => $cfg['enabled'], 'live' => $live, 'pool_xmz' => $cfg['pool_xmz'], 'per_person_cap' => $cfg['per_person_cap'],
+        // per_person_cap limits task rewards; referral rewards have their own limit on top.
+        'referral_cap' => $cfg['referral_cap'],
         'full' => $b['pool'] > 0 && $b['committed'] >= $b['pool'], 'participants' => adParticipantCount(),
         'starts_at' => $cfg['starts_at'], 'ends_at' => $cfg['ends_at'],
         'telegram' => $cfg['telegram'], 'x' => $cfg['x'], 'instagram' => $cfg['instagram'],
@@ -79,13 +83,27 @@ if ($action === 'register' && $method === 'POST') {
     if (isset($res['error'])) out(400, ['error' => $res['error']]);
     $p = $res['participant'];
     if ($res['existing']) { adSeen((int)$p['id'], adClientHash(), $device, $fp); $p = adParticipantById((int)$p['id']) ?? $p; }
-    out(200, ['ok' => true, 'existing' => $res['existing'], 'token' => $res['token'], 'ref_code' => $p['ref_code'], 'status' => adStatus($p)]);
+    out(200, ['ok' => true, 'existing' => $res['existing'], 'token' => $res['token'], 'ref_code' => $p['ref_code'], 'status' => adStatus($p, !$res['existing'])]);
+}
+// The token is only taken from a POST body: in the address it would end up in access logs and history.
+if ($action === 'status' && $method !== 'POST') {
+    // A page opened before this change still asks with ?token= and forgets its token on any error, so
+    // it gets a placeholder telling the visitor to reload. The token is not looked at.
+    out(200, ['error' => 'Send the token in a POST body.', 'status' => ['address' => 'Reload this page to see your dashboard', 'earned' => '–',
+        'ref_code' => '', 'tasks' => new stdClass(), 'referrals' => 0, 'task_earned' => 0, 'referral_earned' => 0, 'disqualified' => false,
+        'cap' => $cfg['per_person_cap'], 'referral_cap' => $cfg['referral_cap']]]);
+}
+if ($action === 'rotate' && $method === 'POST') {
+    $new = adRotateToken(str_param(body(), 'token', 64));
+    if ($new === null) out(404, ['error' => 'Unknown dashboard token. Register your address first.']);
+    out(200, ['token' => $new]);
 }
 if ($action === 'status') {
-    $p = adParticipantByToken(str_param($_GET, 'token', 64));
+    $b = body();
+    $p = adParticipantByToken(str_param($b, 'token', 64));
     if (!$p) out(404, ['error' => 'Unknown dashboard token. Register your address first.']);
-    adSeen((int)$p['id'], adClientHash(), adDeviceHash(str_param($_GET, 'device', 32)), adFpHash(str_param($_GET, 'fp', 128)));
-    out(200, ['status' => adStatus($p)]);
+    adSeen((int)$p['id'], adClientHash(), adDeviceHash(str_param($b, 'device', 32)), adFpHash(str_param($b, 'fp', 128)));
+    out(200, ['status' => adStatus($p, true)]);
 }
 if (($action === 'submit' || $action === 'share') && $method === 'POST') {
     $b = body();
@@ -98,6 +116,6 @@ if (($action === 'submit' || $action === 'share') && $method === 'POST') {
     $detail = str_param($b, 'detail', 400) ?: str_param($b, 'url', 400);
     $res = adSubmit($p, $task, $detail);
     if (isset($res['error'])) out(400, ['error' => $res['error']]);
-    out(200, ['ok' => true, 'status' => adStatus($p)]);
+    out(200, ['ok' => true, 'status' => adStatus($p, true)]);
 }
 out(404, ['error' => 'Unknown action']);

@@ -16,7 +16,7 @@ const NODE_CACHE_TTL_SECONDS = 15;
 const NODE_FAILURE_TTL_SECONDS = 5;
 const NODE_MAX_RESPONSE_BYTES = 262144;
 
-const NODE_RPC = 'http://node.monzero.org:6175';
+const NODE_RPC = 'https://node.monzero.org';
 const MAX_TIP_AGE_SECONDS = 1800;
 const MAX_FUTURE_SKEW_SECONDS = 300;
 const GENESIS_HASH = '84f9ebdac8924806f037482ec16fd59b271e954d3e00363dd6c7e4ce9dd659e4';

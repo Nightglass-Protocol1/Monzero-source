@@ -142,6 +142,19 @@ function adAdminFromCookie(string $cookie): ?string {
     foreach (adModerators(true) as $a) if ($a['name'] === $name) return $name;   // suspension ends a session at once
     return null;
 }
+// Session for someone who signed in with a key instead of the four fields. The key itself is part of
+// the signature, so replacing admin_token (or a moderator's token) ends every session made with it.
+function adKeyCookie(string $key, int $exp): string {
+    return 'key.' . $exp . '.' . hash_hmac('sha256', 'key-session:' . $exp . ':' . hash('sha256', $key), adSecret());
+}
+function adReviewerFromKeyCookie(string $cookie): ?string {
+    $parts = explode('.', $cookie);
+    if (count($parts) !== 3 || $parts[0] !== 'key' || (int)$parts[1] < time()) return null;
+    $cfg = adConfig();
+    $keys = [(string)$cfg['admin_token'], ...array_map(fn($a) => $a['token'], $cfg['admins'])];
+    foreach ($keys as $key) if ($key !== '' && hash_equals(adKeyCookie($key, (int)$parts[1]), $cookie)) return adAdminAuth($key);
+    return null;
+}
 // Returns the reviewer name for a valid admin key, or null. The master admin_token reviews as 'admin'.
 function adAdminAuth(string $key): ?string {
     if ($key === '') return null;
@@ -235,6 +248,10 @@ function adDb(): PDO {
         $db->exec("CREATE TABLE IF NOT EXISTS ref_visits (ref_code TEXT NOT NULL, ip_hash TEXT NOT NULL, at INTEGER NOT NULL,
                 PRIMARY KEY (ref_code, ip_hash));
             PRAGMA user_version = 9;");
+    }
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 10) {
+        // The dashboard token that was replaced; it works until its replacement is first used.
+        $db->exec('ALTER TABLE participants ADD COLUMN prev_token_hash TEXT; PRAGMA user_version = 10;');
     }
     return $db;
 }
@@ -357,10 +374,47 @@ function adParticipantById(int $id): ?array {
 }
 
 function adParticipantByToken(string $token): ?array {
-    $db = adDb();
-    $s = $db->prepare('SELECT * FROM participants WHERE token_hash = ?');
-    $s->execute([adHash($token)]);
-    return $s->fetch() ?: null;
+    if (!preg_match('/\A[a-f0-9]{32}\z/', $token)) return null;
+    $db = adDb(); $hash = adHash($token);
+    $s = $db->prepare('SELECT * FROM participants WHERE token_hash = ? OR prev_token_hash = ?');
+    $s->execute([$hash, $hash]);
+    $p = $s->fetch();
+    if (!$p) return null;
+    // The browser has the new token: the one it replaced stops working now.
+    if ($p['token_hash'] === $hash && $p['prev_token_hash'] !== null) {
+        $db->prepare('UPDATE participants SET prev_token_hash = NULL WHERE id = ? AND token_hash = ?')->execute([$p['id'], $hash]);
+        $p['prev_token_hash'] = null;
+    }
+    return $p;
+}
+
+// Replace a dashboard token. The new one is derived from the old one with the server's secret, so
+// asking twice (two tabs, or an answer lost on the way) gives the same token and locks nobody out.
+// The old token keeps working only until the new one is first used. Returns null for an unknown token.
+function adRotateToken(string $token): ?string {
+    $p = adParticipantByToken($token);
+    if (!$p) return null;
+    $new = substr(hash_hmac('sha256', 'rotate:' . $token, adSecret()), 0, 32);
+    adDb()->prepare('UPDATE participants SET prev_token_hash = token_hash, token_hash = ? WHERE id = ? AND token_hash = ?')
+        ->execute([adHash($new), $p['id'], adHash($token)]);
+    return $new;
+}
+
+// Code for the Telegram bot link. The link goes through t.me and stays in the chat, so it never
+// carries the dashboard token: this code can only link a Telegram account to the entry, lasts 30 to
+// 60 minutes, and stops working once an account is linked. 8 hex digits of entry id + 96-bit MAC.
+const AD_TG_CODE_SLOT = 1800;
+function adTelegramCode(array $p, ?int $now = null): string {
+    $slot = intdiv($now ?? time(), AD_TG_CODE_SLOT);
+    return sprintf('%08x', (int)$p['id']) . substr(hash_hmac('sha256', "telegram:{$p['id']}:" . (string)($p['telegram_id'] ?? '') . ":$slot", adSecret()), 0, 24);
+}
+function adParticipantByTelegramCode(string $code, ?int $now = null): ?array {
+    $now ??= time();
+    if (!preg_match('/\A[a-f0-9]{32}\z/', $code)) return null;
+    $p = adParticipantById((int)hexdec(substr($code, 0, 8)));
+    if (!$p) return null;
+    foreach ([$now, $now - AD_TG_CODE_SLOT] as $at) if (hash_equals(adTelegramCode($p, $at), $code)) return $p;
+    return null;
 }
 
 function adAward(int $pid, string $task): void {
@@ -426,7 +480,9 @@ function adCheckMining(array $p): bool {
     return adObserveMining((int)$p['id'], $earned, $active);
 }
 
-function adStatus(array $p): array {
+// $owner: the caller proved it holds the dashboard token (joining with an existing address proves
+// nothing), so the Telegram link code may be included.
+function adStatus(array $p, bool $owner = false): array {
     $db = adDb();
     adCheckMining($p);                       // refresh mining on every view
     $prog = [];
@@ -454,6 +510,7 @@ function adStatus(array $p): array {
         'adjustment' => $tot['adj'] / 100,
         'address' => adShort($p['address']),
         'ref_code' => $p['ref_code'],
+        'tg_code' => $owner && !isset($prog['telegram']) ? adTelegramCode($p) : null,
         'tasks' => array_merge([
             'wallet'   => isset($prog['wallet']) ? 'done' : 'todo',
             'telegram' => isset($prog['telegram']) ? 'done' : 'todo',
@@ -621,7 +678,9 @@ function adBudget(): array {
     $admins = array_sum(array_column(adAdminPayouts(), 'xmz'));
     $avail = max(0.0, $pool - $admins);
     $scale = $participants > 0 ? min(1.0, $avail / $participants) : 1.0;
-    return ['pool' => $pool, 'participant_xmz' => round($participants, 8), 'admin_xmz' => round($admins, 8),
+    // Moderator rewards alone above the budget (a mistyped reward) are scaled down as well.
+    $adminScale = $admins > $pool ? ($pool > 0 ? $pool / $admins : 0.0) : 1.0;
+    return ['admin_scale' => $adminScale, 'pool' => $pool, 'participant_xmz' => round($participants, 8), 'admin_xmz' => round($admins, 8),
         'committed' => round($participants + $admins, 8), 'remaining' => round(max(0.0, $pool - $participants - $admins), 8), 'scale' => $scale];
 }
 
@@ -637,9 +696,13 @@ function adFinalPayouts(): array {
     }
     foreach (adAdminPayouts() as $a) {
         if ($a['address'] === '' || $a['xmz'] <= 0) continue;
-        $atomic = (int)round($a['xmz'] * 1e11);
+        $atomic = (int)floor(round($a['xmz'] * 1e11) * $b['admin_scale']);
+        if ($atomic <= 0) continue;
         $out[] = ['kind' => 'moderator', 'address' => $a['address'], 'atomic' => $atomic, 'xmz' => $atomic / 1e11];
     }
+    // The list is what gets paid: refuse to produce one that costs more than the budget.
+    $total = array_sum(array_column($out, 'atomic')); $budget = (int)round($b['pool'] * 1e11);
+    if ($total > $budget) throw new RuntimeException("payout list ($total) is above the budget ($budget)");
     usort($out, fn($a, $b) => $b['atomic'] <=> $a['atomic']);
     return $out;
 }

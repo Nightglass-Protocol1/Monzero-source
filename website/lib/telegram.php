@@ -731,10 +731,10 @@ function tgHandle(array $update): ?string {
         case '/airdrop':
             require_once __DIR__ . '/airdrop.php';
             $token = strtolower(trim($parts[1] ?? ''));
-            if (!preg_match('/\\A[a-f0-9]{32}\\z/', $token)) return 'Send: /airdrop YOUR-CODE  (get the code from https://monzero.org/airdrop/ after you register your XMZ address).';
+            if (!preg_match('/\\A[a-f0-9]{32}\\z/', $token)) return 'Send: /airdrop YOUR-CODE  (press "Verify on Telegram" on https://monzero.org/airdrop/ after you register your XMZ address).';
             if (!adLive()) return 'The airdrop is not open right now. See https://monzero.org/airdrop/';
-            $pt = adParticipantByToken($token);
-            if (!$pt) return 'That airdrop code is not recognised. Register your XMZ address at https://monzero.org/airdrop/ first.';
+            $pt = adParticipantByTelegramCode($token);
+            if (!$pt) return 'That airdrop code has expired or is not recognised. Open https://monzero.org/airdrop/ and press "Verify on Telegram" again.';
             if (($pt['status'] ?? 'active') !== 'active') return 'This airdrop entry has been disqualified.';
             $verifyChat = $config['verify_chat'] ?? null;
             // Fail closed: without a chat to check membership against, nothing is verified.

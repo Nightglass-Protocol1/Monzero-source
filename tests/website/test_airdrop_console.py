@@ -123,7 +123,7 @@ with tempfile.TemporaryDirectory() as tmp:
   assert short(ADDR[0]) in owner.get(base+'/admin/?view=airdrop&tab=participants&f=all&q='+ADDR[0][5:15]).text
   d=owner.get(base+f'/admin/?view=airdrop&tab=participant&id={pid(ADDR[0])}').text
   assert 'joined <strong>without a referral link</strong>' in d and ADDR[0] in d and 'People they referred (1)' in d
-  status=lambda t:requests.get(API,params={'action':'status','token':t}).json()['status']
+  status=lambda t:requests.post(API+'?action=status',json={'token':t}).json()['status']
   before=status(own['token'])['earned']
   assert owner.post(A+'airdrop-p-adjust',data={'csrf':csrf(),'pid':pid(ADDR[0]),'xmz':'abc','reason':'x'}).status_code==400
   assert owner.post(A+'airdrop-p-adjust',data={'csrf':csrf(),'pid':pid(ADDR[0]),'xmz':'2','reason':''}).status_code==400

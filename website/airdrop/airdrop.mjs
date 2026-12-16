@@ -2,6 +2,8 @@
 // a secret dashboard token kept in this browser's localStorage.
 const API = "/airdrop/api.php";
 const TOKEN_KEY = "monzero_airdrop_token";
+const TOKEN_AT_KEY = "monzero_airdrop_token_at";   // when the token was last replaced (ms)
+const TOKEN_MAX_AGE = 30 * 86400e3;
 const REF_KEY = "monzero_airdrop_ref";
 const DEVICE_KEY = "monzero_airdrop_device";   // random, stays when switching address: one entry per person
 const $ = (id) => document.getElementById(id);
@@ -77,7 +79,7 @@ async function api(action, { method = "GET", body = null, query = {} } = {}) {
   });
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error(data.error || "Something went wrong. Try again.");
+  if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong. Try again."), { status: res.status });
   return data;
 }
 
@@ -147,7 +149,7 @@ function render(status, token) {
     const reward = rw[task.key] ?? 0;
     let act = "";
     if (task.key === "telegram" && st !== "done") {
-      act = `<a class="btn primary" href="https://t.me/${BOT}?start=${token}" target="_blank" rel="noopener">Verify on Telegram ↗</a>
+      act = `<a class="btn primary" href="https://t.me/${BOT}?start=${status.tg_code}" target="_blank" rel="noopener">Verify on Telegram ↗</a>
              <button class="btn" data-refresh>I've joined — refresh</button>`;
     } else if (task.key === "mining" && st !== "done") {
       act = `<p class="msg">Active days: <b>${status.mining_days || 0} / ${status.mining_days_required || 7}</b></p>
@@ -191,8 +193,35 @@ async function submitShare(token, task) {
 }
 
 async function refresh(token) {
-  try { const r = await api("status", { query: { token, device: device(), fp: await fingerprint() } }); render(r.status, token); }
-  catch { ls.del(TOKEN_KEY); showRegister(); }
+  try {
+    const r = await api("status", { method: "POST", body: { token, device: device(), fp: await fingerprint() } });
+    render(r.status, token);
+  } catch (e) {
+    // Only an unknown token is forgotten. It is the one way into this dashboard, so a lost
+    // connection or a server error must not delete it.
+    if (e.status === 404) {
+      const stored = ls.get(TOKEN_KEY);
+      if (stored && stored !== token) return refresh(stored);   // replaced in another tab
+      ls.del(TOKEN_KEY); ls.del(TOKEN_AT_KEY); showRegister(); return;
+    }
+    if (!$("ad-dash").hidden) return;                            // keep showing what is there
+    showRegister();
+    $("ad-register").hidden = false;                             // the message is inside it
+    $("ad-register-error").textContent = "Your dashboard could not be loaded. Reload the page to try again.";
+  }
+}
+
+// Replace the token every 30 days, and once for tokens from when it was sent in the address. The old
+// one works until the new one is first used, so a failure here changes nothing.
+async function renewToken(token) {
+  if (Date.now() - Number(ls.get(TOKEN_AT_KEY) || 0) < TOKEN_MAX_AGE) return token;
+  try {
+    const r = await api("rotate", { method: "POST", body: { token } });
+    ls.set(TOKEN_KEY, r.token);
+    if (ls.get(TOKEN_KEY) !== r.token) return token;             // storage refused it: keep the old one
+    ls.set(TOKEN_AT_KEY, String(Date.now()));
+    return r.token;
+  } catch { return token; }
 }
 
 function showRegister() {
@@ -221,12 +250,12 @@ async function registerFlow() {
   try {
     const ref = knownRef();
     const r = await api("register", { method: "POST", body: { address: addr, ref, device: device(), fp: await fingerprint() } });
-    if (r.token) ls.set(TOKEN_KEY, r.token);
+    if (r.token) { ls.set(TOKEN_KEY, r.token); ls.set(TOKEN_AT_KEY, String(Date.now())); }
     rememberAddress(addr);
     const token = r.token || ls.get(TOKEN_KEY);
     ls.del(REF_KEY);
     if (!r.token && !token) { err.textContent = "This address is already registered on another device — open this page there, or it will still count."; return; }
-    render(r.status, token);
+    if (r.existing) await refresh(token); else render(r.status, token);
   } catch (e) { err.textContent = e.message; }
   finally { $("ad-join-btn").disabled = false; }
 }
@@ -301,14 +330,15 @@ async function init() {
   try { const t = await fetch("/api/telegram/", { cache: "no-store" }).then((r) => r.json()); if (t && t.username) BOT = t.username; } catch { /* keep default */ }
 
   $("ad-register-form").addEventListener("submit", (e) => { e.preventDefault(); registerFlow(); });
-  $("ad-reset").addEventListener("click", () => { ls.del(TOKEN_KEY); showRegister(); });
+  $("ad-reset").addEventListener("click", () => { ls.del(TOKEN_KEY); ls.del(TOKEN_AT_KEY); showRegister(); });
   $("ad-refcopy").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($("ad-reflink").value); $("ad-refcopy").textContent = "Copied"; setTimeout(() => ($("ad-refcopy").textContent = "Copy"), 1500); } catch { $("ad-reflink").select(); }
   });
 
-  const hashTok = location.hash.replace("#", "").trim();
-  const token = (/^[a-f0-9]{32}$/.test(hashTok) ? hashTok : null) || ls.get(TOKEN_KEY);
-  if (token) { ls.set(TOKEN_KEY, token); await refresh(token); } else showRegister();
+  // A token in the address is not used, and is removed from it.
+  if (/^#[a-f0-9]{32}$/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  const token = ls.get(TOKEN_KEY);
+  if (token) await refresh(await renewToken(token)); else showRegister();
   loadLeaderboard();
 }
 
