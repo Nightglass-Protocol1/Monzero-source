@@ -42,6 +42,7 @@ function adLoadConfig(): array {
         'auto_renew'   => $autoRenew,
         'mining_days_required' => isset($c['mining_days_required']) && is_int($c['mining_days_required']) && $c['mining_days_required'] >= 1 && $c['mining_days_required'] <= 31 ? $c['mining_days_required'] : 7,
         'one_per_person' => ($c['one_per_person'] ?? true) !== false,   // one entry per device/network; duplicates auto-disqualified
+        'max_new_per_day' => isset($c['max_new_per_day']) && is_int($c['max_new_per_day']) && $c['max_new_per_day'] >= 0 ? $c['max_new_per_day'] : 5,   // new entries per network per day (0 = no limit)
         'max_per_ip'     => isset($c['max_per_ip']) && is_int($c['max_per_ip']) && $c['max_per_ip'] >= 0 ? $c['max_per_ip'] : 3,
         'trusted_proxies' => is_array($c['trusted_proxies'] ?? null) ? $c['trusted_proxies'] : [],
         'referral_cap'   => isset($c['referral_cap']) && is_numeric($c['referral_cap']) ? (float)$c['referral_cap'] : 12.5,
@@ -253,6 +254,14 @@ function adDb(): PDO {
         // The dashboard token that was replaced; it works until its replacement is first used.
         $db->exec('ALTER TABLE participants ADD COLUMN prev_token_hash TEXT; PRAGMA user_version = 10;');
     }
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 11) {
+        // verified_at: when the owner last proved the address with a wallet signature.
+        // rate: recent requests per network (keyed hash), kept for a day.
+        $db->exec('ALTER TABLE participants ADD COLUMN verified_at INTEGER;
+            CREATE TABLE IF NOT EXISTS rate (ip_hash TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS ix_rate ON rate(ip_hash, kind, at);
+            PRAGMA user_version = 11;');
+    }
     return $db;
 }
 
@@ -289,7 +298,23 @@ function adClientIp(): string {
     }
     return $remote;
 }
-function adClientHash(): string { $ip = adClientIp(); return $ip === '' ? '' : hash_hmac('sha256', 'client:' . $ip, adSecret()); }
+// An IPv6 home has a whole /64 to pick addresses from, so it counts as one network.
+function adClientHash(): string {
+    $ip = adClientIp(); $raw = $ip === '' ? false : @inet_pton($ip);
+    if (is_string($raw) && strlen($raw) === 16 && !str_starts_with($raw, str_repeat("\0", 10) . "\xff\xff")) $ip = inet_ntop(substr($raw, 0, 8) . str_repeat("\0", 8)) . '/64';
+    return $ip === '' ? '' : hash_hmac('sha256', 'client:' . $ip, adSecret());
+}
+// True when this network already made $max requests of this kind in the last $secs; counts this one otherwise.
+function adRateLimited(string $ipHash, string $kind, int $max, int $secs, ?int $now = null): bool {
+    if ($ipHash === '' || $max <= 0) return false;
+    $now ??= time(); $db = adDb();
+    $db->prepare('DELETE FROM rate WHERE at < ?')->execute([$now - 86400]);
+    $q = $db->prepare('SELECT COUNT(*) FROM rate WHERE ip_hash = ? AND kind = ? AND at > ?');
+    $q->execute([$ipHash, $kind, $now - $secs]);
+    if ((int)$q->fetchColumn() >= $max) return true;
+    $db->prepare('INSERT INTO rate (ip_hash, kind, at) VALUES (?, ?, ?)')->execute([$ipHash, $kind, $now]);
+    return false;
+}
 // The browser's random airdrop device id (kept in its localStorage), as a keyed hash. '' if none.
 function adDeviceHash(?string $device): string {
     return is_string($device) && preg_match('/\A[a-f0-9]{32}\z/', $device) ? hash_hmac('sha256', 'device:' . $device, adSecret()) : '';
@@ -337,6 +362,11 @@ function adRegister(string $rawAddress, ?string $ref, ?string $ipHash = null, st
     $p = $row->fetch();
     if ($p) return ['participant' => $p, 'token' => null, 'existing' => true];
 
+    // One wallet has any number of subaddresses, so each would pass as another person. Entries made
+    // with one before this rule stay.
+    if ($parsed['kind'] === 'subaddress')
+        return ['error' => 'This is a subaddress. Use the primary address of your wallet: the first one in its address list (it starts with FP to FY).'];
+
     // One entry per person: refuse a new address from a browser or network another entry already uses.
     if (adConfig()['one_per_person'] && ($other = adLinkedEntry((string)$ipHash, $deviceHash, null)))
         return ['error' => 'Only one airdrop entry is allowed per person, and this browser already has one (' . adShort($other['address']) . '). Use that address. Sharing a home network is fine — each person just joins from their own device.'];
@@ -350,6 +380,8 @@ function adRegister(string $rawAddress, ?string $ref, ?string $ipHash = null, st
         $cnt->execute([$ipHash]);
         if ((int)$cnt->fetchColumn() >= $max) return ['error' => 'This connection already has the maximum number of airdrop entries. On a shared network, join from your own connection.'];
     }
+    if (adRateLimited((string)$ipHash, 'join', adConfig()['max_new_per_day'], 86400))
+        return ['error' => 'Too many new entries from this connection today. Try again tomorrow.'];
     $token = adToken();
     $code = adRefCode();
     $referrer = null;
@@ -398,6 +430,45 @@ function adRotateToken(string $token): ?string {
     adDb()->prepare('UPDATE participants SET prev_token_hash = token_hash, token_hash = ? WHERE id = ? AND token_hash = ?')
         ->execute([adHash($new), $p['id'], adHash($token)]);
     return $new;
+}
+
+// ---- Proof of ownership: the wallet signs a short message with the address's spend key ----
+
+// The message to sign. The code names the second it was made and fits this address only.
+function adProofMessage(string $address, int $at): string {
+    return 'Monzero airdrop: I own this address. Code ' . dechex($at) . '-' . substr(hash_hmac('sha256', "own:$at:$address", adSecret()), 0, 24);
+}
+
+// Checks a signed message (valid for an hour, once) and hands the entry to the owner: a new dashboard
+// token, and whoever registered the address before loses theirs. Returns participant + token.
+function adProve(string $rawAddress, string $message, string $signature, ?string $ref, string $ipHash, string $deviceHash, string $fpHash, ?int $now = null): array {
+    $now ??= time();
+    $parsed = xmzParseAddress($rawAddress);
+    if (isset($parsed['error'])) return ['error' => $parsed['error']];
+    $address = $parsed['address'];
+    $at = preg_match('/ Code ([0-9a-f]{8})-[0-9a-f]{24}\z/', $message, $m) ? hexdec($m[1]) : 0;
+    if ($at > $now || $at < $now - 3600 || !hash_equals(adProofMessage($address, $at), $message)) return ['error' => 'This message has expired. Get a new one and sign it.'];
+    if (!xmzVerifyMessage($address, $message, $signature))
+        return ['error' => 'The signature does not fit. Sign the exact message with the wallet this address belongs to (a view-only wallet cannot).'];
+    $db = adDb();
+    $q = $db->prepare('SELECT * FROM participants WHERE address = ?');
+    $q->execute([$address]);
+    if (!($p = $q->fetch())) {
+        $new = adRegister($address, $ref, $ipHash, $deviceHash, $fpHash);
+        if (isset($new['error'])) return $new;
+        $db->prepare('UPDATE participants SET verified_at = ? WHERE id = ?')->execute([$at, $new['participant']['id']]);
+        return ['participant' => adParticipantById((int)$new['participant']['id']), 'token' => $new['token']];
+    }
+    $token = adToken(); $first = $p['verified_at'] === null;
+    $u = $db->prepare('UPDATE participants SET token_hash = ?, prev_token_hash = NULL, verified_at = ? WHERE id = ? AND (verified_at IS NULL OR verified_at < ?)');
+    $u->execute([adHash($token), $at, $p['id'], $at]);
+    if ($u->rowCount() !== 1) return ['error' => 'This signature was already used. Get a new message and sign it.'];
+    // Until the first proof anybody could have used the entry: the browsers seen so far say nothing
+    // about its owner, so they must not get it disqualified later.
+    if ($first) $db->prepare("DELETE FROM participant_seen WHERE participant_id = ? AND kind IN ('device', 'fp')")->execute([$p['id']]);
+    adParticipantLog((int)$p['id'], 'owner', 'proved ownership', $first ? 'first proof: earlier dashboard token and browser links dropped' : 'new dashboard token');
+    adSeen((int)$p['id'], $ipHash, $deviceHash, $fpHash);
+    return ['participant' => adParticipantById((int)$p['id']), 'token' => $token];
 }
 
 // Code for the Telegram bot link. The link goes through t.me and stays in the chat, so it never
