@@ -1,7 +1,8 @@
-"""One airdrop entry per person: a second address from the same network or browser is refused;
-entries that later turn out to share a network or browser are disqualified automatically (the
-oldest stays), on use and by the 15-minute tick for older entries; the owner can reinstate, which
-exempts the entry from the automatic check."""
+"""One airdrop entry per person: a second address from the same browser is refused (a shared network
+is fine); entries that later turn out to share a browser are disqualified automatically (the oldest
+stays), on use and by the 15-minute tick for older entries; the owner can reinstate, which exempts
+the entry from the automatic check. Only someone holding an entry's token can link a browser to it:
+typing somebody else's address must never get that person disqualified."""
 import hashlib,hmac,json,os,secrets,socket,subprocess,tempfile,time
 from pathlib import Path
 import requests
@@ -37,30 +38,36 @@ with tempfile.TemporaryDirectory() as tmp:
    return requests.post(base+'/airdrop/tick.php',data=body,headers={'X-Airdrop-Timestamp':ts,'X-Airdrop-Nonce':n,'X-Airdrop-Signature':sig}).json()
   d1,d2,d3=dev(),dev(),dev()
 
-  # Sign-up: one entry per network and per browser.
+  # Sign-up: one entry per browser; a household sharing a network can each join.
   ra=reg(ADDR[0],'198.51.100.1',d1);assert ra.status_code==200,ra.text;ta=ra.json()['token']
-  r=reg(ADDR[1],'198.51.100.1',d2);assert r.status_code==400 and 'Only one airdrop entry' in r.json()['error'],r.text   # same network
-  r=reg(ADDR[1],'203.0.113.7',d1);assert r.status_code==400 and 'Only one airdrop entry' in r.json()['error']           # same browser
-  rb=reg(ADDR[1],'203.0.113.7',d2);assert rb.status_code==200;tb=rb.json()['token']                                     # a different person
+  r=reg(ADDR[1],'203.0.113.7',d1);assert r.status_code==400 and 'Only one airdrop entry' in r.json()['error'],r.text    # same browser
+  rb=reg(ADDR[1],'198.51.100.1',d2);assert rb.status_code==200,rb.text;tb=rb.json()['token']                           # same network, another browser
   # Re-entering your own address elsewhere is fine.
   assert reg(ADDR[0],'192.0.2.50',d3).status_code==200 and not status(ta,'192.0.2.50',d3)['disqualified']
 
-  # Later link: B opens its dashboard from A's network -> B (newer) is disqualified, A stays.
-  st=status(tb,'198.51.100.1',d2);assert st['disqualified'] and st['earned']==0,st
+  # Attack: A (older) types B's public address in A's browser. B must not be touched, then or by the tick.
+  r=reg(ADDR[1],'198.51.100.1',d1);assert r.status_code==200 and r.json()['existing'] and r.json()['token'] is None,r.text
+  assert not r.json()['status']['disqualified'],'typing an address disqualified its owner'
+  assert tick()['duplicates_disqualified']==0 and not status(tb,'203.0.113.7',d2)['disqualified']
+  seen=lib("$q=adDb()->prepare(\"SELECT COUNT(*) FROM participant_seen s JOIN participants p ON p.id=s.participant_id WHERE s.kind='device' AND p.address=?\"); $q->execute(['"+ADDR[1]+"']); echo $q->fetchColumn();")
+  assert seen=='1',seen   # only B's own browser
+
+  # Later link: B's own token is used in A's browser -> B (newer) is disqualified, A stays.
+  st=status(tb,'203.0.113.7',d1);assert st['disqualified'] and st['earned']==0,st
   assert not status(ta,'198.51.100.1',d1)['disqualified']
   assert 'disqualified' in requests.post(API+'?action=submit',json={'token':tb,'task':'forum_post','detail':'someone','device':d2},headers={'X-Real-IP':'203.0.113.7'}).json()['error']
   reason=lib(f'echo adDb()->query("SELECT status_reason FROM participants WHERE address=\\"{ADDR[1]}\\"")->fetchColumn();')
-  assert reason.startswith('Automatic: same device or connection') and ADDR[0][:8] in reason,reason
+  assert reason.startswith('Automatic: same browser/device') and ADDR[0][:8] in reason,reason
 
   # Entries made while the rule was off are caught by the tick.
-  config(one_per_person='false',max_per_ip=0)
-  assert reg(ADDR[2],'192.0.2.99',dev()).status_code==200 and reg(ADDR[3],'192.0.2.99',dev()).status_code==200
+  config(one_per_person='false',max_per_ip=0);d4=dev()
+  assert reg(ADDR[2],'192.0.2.99',d4).status_code==200 and reg(ADDR[3],'192.0.2.98',d4).status_code==200
   config()
   r=tick();assert r['ok'] and r['duplicates_disqualified']==1,r
   rows=json.loads(lib('echo json_encode(adDb()->query("SELECT address,status FROM participants ORDER BY id")->fetchAll(PDO::FETCH_KEY_PAIR));'))
   assert rows[ADDR[2]]=='active' and rows[ADDR[3]]=='disqualified' and rows[ADDR[0]]=='active',rows
 
-  # Owner reinstates a genuine shared connection: exempt, stays active on the next tick.
+  # Owner reinstates a genuine shared computer: exempt, stays active on the next tick.
   pid=lib(f'echo adDb()->query("SELECT id FROM participants WHERE address=\\"{ADDR[3]}\\"")->fetchColumn();')
   assert lib(f'var_export(adReinstate({pid},"console:owner"));')=='NULL'
   assert tick()['duplicates_disqualified']==0
