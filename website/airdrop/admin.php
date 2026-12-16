@@ -3,7 +3,7 @@ declare(strict_types=1);
 // Airdrop moderator panel. Hidden behind a login: nothing is shown until a moderator
 // authenticates with their XMZ address + Telegram handle + password + PIN (all four set by the
 // owner in airdrop-config.php). Reviews are credited to whoever is signed in. The owner can also
-// use the master admin_token via ?key=... in a pinch.
+// use the master admin_token ("Sign in with a key" on the login page), never in the address.
 // Sections: Overview, Review queue, Promote (referral link, QR, banners, ready-to-post copy),
 // Leaderboard, Moderator rewards. Behaviour lives in admin.mjs (CSP: no inline script/style).
 require dirname(__DIR__) . '/lib/airdrop.php';
@@ -32,9 +32,19 @@ if (($_POST['action'] ?? '') === 'login') {
     else { adModLoginFailed($ipHash); $loginError = 'Login failed. Check your address, Telegram handle, password and PIN.'; }
 }
 
-// Who is signed in: session cookie, or the master token via ?key=/POST key.
-$reviewer = adAdminFromCookie((string)($_COOKIE['ad_admin'] ?? ''));
-if ($reviewer === null) $reviewer = adAdminAuth((string)($_GET['key'] ?? $_POST['key'] ?? ''));
+// Sign in with the master key (or a moderator's token): POST only, then a 2-hour session.
+if (($_POST['action'] ?? '') === 'keylogin') {
+    $ipHash = adClientHash(); $key = trim((string)($_POST['key'] ?? ''));
+    if (adModLoginThrottled($ipHash)) $loginError = 'Too many failed sign-ins. Wait 15 minutes and try again.';
+    elseif (adAdminAuth($key) !== null) {
+        setcookie('ad_admin', adKeyCookie($key, time() + 7200), ['expires' => time() + 7200] + $cookieOpts);
+        header('Location: ' . $self); exit;
+    } else { adModLoginFailed($ipHash); $loginError = 'That key is not valid.'; }
+}
+if (isset($_GET['key'])) $loginError = 'Keys are no longer accepted in the address, because addresses are logged. Replace that key (airdrop-open.sh --new-key), then sign in with the new one below.';
+
+// Who is signed in: the session cookie only.
+$reviewer = adAdminFromCookie((string)($_COOKIE['ad_admin'] ?? '')) ?? adReviewerFromKeyCookie((string)($_COOKIE['ad_admin'] ?? ''));
 $authed = $reviewer !== null;
 $csrf = $authed ? hash_hmac('sha256', 'act:' . $reviewer, adSecret()) : '';
 
@@ -82,6 +92,12 @@ $ago = function (int $t): string {
       <label>PIN<input name="pin" type="password" inputmode="numeric" autocomplete="off" required></label>
       <button type="submit" class="btn primary">Sign in</button>
     </form>
+    <details><summary class="muted small">Sign in with a key</summary>
+    <form method="post" class="loginform" autocomplete="off">
+      <input type="hidden" name="action" value="keylogin">
+      <label>Key<input name="key" type="password" autocomplete="off" required></label>
+      <button type="submit" class="btn">Sign in with key</button>
+    </form></details>
     <p class="muted small">Access is restricted to Monzero airdrop moderators.</p>
   </div>
 </main>
@@ -133,7 +149,7 @@ $ago = function (int $t): string {
     <div>
       <p class="eyebrow">Community airdrop · round ends <?= $e($endsLabel) ?></p>
       <h1><?= $daysLeft === null ? 'No end date set' : ($daysLeft === 0 ? 'Final day' : $e((string)$daysLeft) . ' days to go') ?></h1>
-      <p class="muted">Up to <?= $e($cap) ?> XMZ per person from tasks, plus <?= $e($refReward) ?> XMZ per verified referral.</p>
+      <p class="muted">Up to <?= $e($cap) ?> XMZ per person from tasks, plus <?= $e($refReward) ?> XMZ per verified referral (referral rewards up to <?= $e((string)$cfg['referral_cap']) ?> XMZ).</p>
     </div>
     <div class="meter-block">
       <div class="meter-label"><span>Budget committed</span><strong><?= $e(number_format($budget['committed'], 2)) ?> / <?= $budget['pool'] > 0 ? $e(number_format($budget['pool'])) : '—' ?> XMZ</strong></div>

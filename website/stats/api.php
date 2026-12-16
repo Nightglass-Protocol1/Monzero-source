@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__.'/contract.php';
 const STATS_MAX_RESPONSE_BYTES = 2097152;
-const NODE_RPC = 'http://node.monzero.org:6175';
+const NODE_RPC = 'https://node.monzero.org';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: public, max-age=60');
 header('X-Content-Type-Options: nosniff');

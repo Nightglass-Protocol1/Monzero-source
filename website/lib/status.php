@@ -24,7 +24,7 @@ function statusConfig(): array {
     $secret = is_string($config['secret'] ?? null) && preg_match('/\A[0-9a-f]{64}\z/', $config['secret']) ? $config['secret'] : '';
     $to = authEmail($config['alert_to'] ?? 'security@monzero.org') ?? 'security@monzero.org';
     return ['secret' => $secret, 'alert_to' => $to, 'pool_url' => is_string($config['pool_url'] ?? null) ? $config['pool_url'] : 'https://pool.monzero.org/api/stats',
-        'node_rpc' => is_string($config['node_rpc'] ?? null) ? $config['node_rpc'] : 'http://node.monzero.org:6175'];
+        'node_rpc' => is_string($config['node_rpc'] ?? null) ? $config['node_rpc'] : 'https://node.monzero.org'];
 }
 
 function statusReadJson(string $path): ?array {

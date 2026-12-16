@@ -1,7 +1,8 @@
 <?php
 // Copy to  <monzero-private>/airdrop-config.php  on the web server and edit.
 // Model: each task pays a fixed amount of XMZ (harder tasks pay more); a participant can earn
-// at most 'per_person_cap' XMZ. The 'pool_xmz' budget is funded by the mining pool's 1% fee and
+// at most 'per_person_cap' XMZ from tasks, plus up to 'referral_cap' from referrals and the invite
+// bonus ('promo_bonus_pct' of their tasks). The 'pool_xmz' budget is funded by the mining pool's 1% fee and
 // renewed by the 15-minute tick from monzero-eu (utils/website/deploy-airdrop-tick.sh), which also
 // counts mining days. If earnings ever exceed the budget, registrations close and the payout CSV is
 // scaled down to fit. Pay at the end with utils/website/airdrop_payout.py.
@@ -20,7 +21,7 @@ return [
     'trusted_proxies' => [],              // e.g. ['173.245.48.0/20'] if a CDN sets CF-Connecting-IP / X-Real-IP
     'starts_at'      => 0,                // unix time, 0 = now
     'ends_at'        => 1801439999,       // REQUIRED unix end time (closed while 0). 1801439999 = 2027-01-31 23:59:59 UTC
-    'admin_token'    => '',               // optional master key; then open /airdrop/admin.php?key=THAT
+    'admin_token'    => '',               // optional master key; "Sign in with a key" on /airdrop/admin.php; never put it in an address
     // Moderators sign in at /airdrop/admin.php with their XMZ address + Telegram handle +
     // password + PIN (all four must match). Approvals are credited to them and paid to 'address'.
     // password/pin may be plaintext here (this file is private, mode 600) or bcrypt hashes

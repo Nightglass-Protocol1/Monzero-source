@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-const NODE_RPC = 'http://node.monzero.org:6175';
+const NODE_RPC = 'https://node.monzero.org';
 const MAX_RANGE = 25;
 
 header('Content-Type: application/json; charset=utf-8');

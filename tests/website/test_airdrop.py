@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with socket.create_connection(('127.0.0.1',port),timeout=.2):break
    except OSError:time.sleep(.1)
   reg=lambda a:requests.post(API+'?action=register',json={'address':a})
-  status=lambda t:requests.get(API,params={'action':'status','token':t}).json()['status']
+  status=lambda t:requests.post(API+'?action=status',json={'token':t}).json()['status']
   db=lambda:sqlite3.connect(private/'airdrop.sqlite')
 
   # Closed without an end date, or without a budget.
@@ -137,7 +137,12 @@ with tempfile.TemporaryDirectory() as tmp:
   assert exp['scale']<1 and sum(p['atomic'] for p in exp['payouts'])<=20*10**11,exp
   mod=[p for p in exp['payouts'] if p['kind']=='moderator'];assert mod==[{'kind':'moderator','address':ADDR[4],'atomic':25_000_000_000,'xmz':0.25}],mod
   assert requests.get(API+'?action=admin.export').status_code==401
-  csv_text=requests.get(base+'/airdrop/admin.php',params={'key':MOD_TOKEN,'export':'csv'}).text
+  # A key in the address is refused; signing in with it by POST gives a session.
+  assert requests.get(API+'?action=admin.export',params={'key':MOD_TOKEN}).status_code==401
+  assert 'kind,address' not in requests.get(base+'/airdrop/admin.php',params={'key':MOD_TOKEN,'export':'csv'}).text
+  adm=requests.Session();r=adm.post(base+'/airdrop/admin.php',data={'action':'keylogin','key':'wrong'*6});assert 'not valid' in r.text
+  r=adm.post(base+'/airdrop/admin.php',data={'action':'keylogin','key':MOD_TOKEN});assert 'Signed in as' in r.text and MOD_TOKEN not in str(adm.cookies)
+  csv_text=adm.get(base+'/airdrop/admin.php',params={'export':'csv'}).text
   rows=list(csv.DictReader(csv_text.splitlines()));assert len(rows)==len(exp['payouts']) and sum(int(r['atomic']) for r in rows)<=20*10**11
   print('airdrop site: ok')
  finally:

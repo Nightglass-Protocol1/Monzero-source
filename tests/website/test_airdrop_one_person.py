@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with socket.create_connection(('127.0.0.1',port),timeout=.2):break
    except OSError:time.sleep(.1)
   def reg(a,ip,d):return requests.post(API+'?action=register',json={'address':a,'device':d},headers={'X-Real-IP':ip})
-  def status(t,ip,d):return requests.get(API,params={'action':'status','token':t,'device':d},headers={'X-Real-IP':ip}).json()['status']
+  def status(t,ip,d):return requests.post(API+'?action=status',json={'token':t,'device':d},headers={'X-Real-IP':ip}).json()['status']
   def lib(code):
    r=subprocess.run(['php','-d','opcache.enable=0','-r','require "'+str(site/'lib/airdrop.php')+'"; '+code],env=env,capture_output=True,text=True);assert r.returncode==0,r.stderr;return r.stdout
   def tick():
