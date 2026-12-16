@@ -12,7 +12,7 @@ const { SolSwapClient, FEE_BPS_V2 } = require("../connectors/SolSwapClient");
 describe("XmzSwapClient version 2", function () {
   it("swaps with the fee kept and withdraws it to the treasury", async function () {
     const [owner, claimer, treasury, anyone] = await ethers.getSigners();
-    const swap = await (await ethers.getContractFactory("XmzSwapV2")).deploy(treasury.address, 30);
+    const swap = await (await ethers.getContractFactory("XmzSwapV2")).deploy(treasury.address, 30, ZERO);
     const addr = await swap.getAddress();
     const ownerClient = new XmzSwapClient(addr, owner, { version: 2 });
     const claimerClient = new XmzSwapClient(addr, claimer, { version: 2 });

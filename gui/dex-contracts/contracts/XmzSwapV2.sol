@@ -48,6 +48,10 @@ contract XmzSwapV2 {
     address payable public immutable TREASURY;
     /// The protocol fee, in basis points of a swap's value (30 = 0.3%)
     uint256 public immutable FEE_BPS;
+    /// The only token swaps can hold besides native coin (address(0) = native coin only). All swaps
+    /// share this contract's balance, so a token whose balances change by themselves, or whose
+    /// transfers can do nothing, would let one swap be paid with another's funds.
+    address public immutable TOKEN;
 
     mapping(bytes32 => Stage) public swaps;
     /// Protocol fees held for TREASURY, per asset (address(0) = native coin)
@@ -78,6 +82,7 @@ contract XmzSwapV2 {
     error ZeroDuration();
     error WrongNativeValue();
     error FeeOnTransferToken();
+    error UnsupportedAsset();
     error SwapExists();
     error NotOwner();
     error NotClaimer();
@@ -92,11 +97,12 @@ contract XmzSwapV2 {
     error FeeAboveCap();
     error NothingToWithdraw();
 
-    constructor(address payable treasury, uint256 feeBps) {
+    constructor(address payable treasury, uint256 feeBps, address token) {
         if (treasury == address(0)) revert ZeroAddress();
         if (feeBps > MAX_FEE_BPS) revert FeeAboveCap();
         TREASURY = treasury;
         FEE_BPS = feeBps;
+        TOKEN = token;
     }
 
     /// @notice The protocol fee a successful claim of `value` keeps (rounded down).
@@ -124,6 +130,7 @@ contract XmzSwapV2 {
             revert ZeroAddress();
         }
         if (duration1 == 0 || duration2 == 0) revert ZeroDuration();
+        if (asset != address(0) && asset != TOKEN) revert UnsupportedAsset();
 
         Swap memory swap = Swap({
             owner: payable(msg.sender),

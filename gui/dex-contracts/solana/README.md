@@ -52,7 +52,9 @@ only (USDC/USDT are classic mints); `set_ready` is shared with the native path.
 `"monzero-sol-relay-v1" || swap_pda || fee_le || relayer` as an **Ed25519 program
 instruction**, a relayer submits `[ed25519, claim_relayed]` and pays the tx fee, and the
 program (via **instructions-sysvar introspection**) confirms that signed authorization
-before paying the claimer `amount − fee` and the relayer `fee`. Fee tampering and a missing
+before paying the claimer `amount − fee` and the relayer `fee`. All three instruction indexes in
+that Ed25519 instruction must be 0xFFFF ("this instruction"), so the bytes the program compares are
+the ones that were verified (`program-tests/tests/disclosure_20261214.rs`). Fee tampering and a missing
 Ed25519 instruction are both rejected (tested). Native SOL; a relayer can run it as a
 service. Client: `relayMessage`, `ed25519AuthIx`, `claimRelayed`.
 

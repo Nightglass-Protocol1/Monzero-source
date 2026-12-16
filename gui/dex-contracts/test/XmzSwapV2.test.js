@@ -41,7 +41,7 @@ describe("XmzSwapV2 protocol fee", function () {
   beforeEach(async function () {
     [owner, claimer, relayer, stranger, treasury] = await ethers.getSigners();
     Factory = await ethers.getContractFactory("XmzSwapV2");
-    swap = await Factory.deploy(treasury.address, FEE_BPS);
+    swap = await Factory.deploy(treasury.address, FEE_BPS, ZERO);
   });
 
   async function create({ asset = ZERO, value = ONE, to = claimer.address, nonce = 1n } = {}) {
@@ -76,9 +76,9 @@ describe("XmzSwapV2 protocol fee", function () {
     });
 
     it("refuses a zero treasury and a fee above 1%, and accepts exactly 1%", async function () {
-      await revertsWith(Factory.deploy(ZERO, FEE_BPS), swap, "ZeroAddress");
-      await revertsWith(Factory.deploy(treasury.address, 101), swap, "FeeAboveCap");
-      const max = await Factory.deploy(treasury.address, 100);
+      await revertsWith(Factory.deploy(ZERO, FEE_BPS, ZERO), swap, "ZeroAddress");
+      await revertsWith(Factory.deploy(treasury.address, 101, ZERO), swap, "FeeAboveCap");
+      const max = await Factory.deploy(treasury.address, 100, ZERO);
       expect(await max.protocolFee(ONE)).to.equal(ONE / 100n);
     });
 
@@ -191,10 +191,25 @@ describe("XmzSwapV2 protocol fee", function () {
   describe("tokens", function () {
     async function token(name) {
       const t = await (await ethers.getContractFactory(name)).deploy();
+      swap = await Factory.deploy(treasury.address, FEE_BPS, await t.getAddress());
       await t.mint(owner.address, 1000000n);
       await t.approve(await swap.getAddress(), 1000000n);
       return t;
     }
+
+    it("takes only the token it was deployed for", async function () {
+      const t = await token("TestToken");
+      expect(await swap.TOKEN()).to.equal(await t.getAddress());
+      const other = await (await ethers.getContractFactory("TestToken")).deploy();
+      await other.mint(owner.address, 1000n);
+      await other.approve(await swap.getAddress(), 1000n);
+      const c = secret().commitment;
+      await revertsWith(swap.newSwap(claimer.address, c, c, D1, D2, await other.getAddress(), 100n, 1n), swap, "UnsupportedAsset");
+      const coinOnly = await Factory.deploy(treasury.address, FEE_BPS, ZERO);
+      await t.approve(await coinOnly.getAddress(), 1000n);
+      await revertsWith(coinOnly.newSwap(claimer.address, c, c, D1, D2, await t.getAddress(), 100n, 1n), coinOnly, "UnsupportedAsset");
+      expect(await other.balanceOf(owner.address)).to.equal(1000n);
+    });
 
     for (const name of ["TestToken", "NoReturnToken"]) {
       it(`keeps the fee in the token and withdraws it to the treasury (${name})`, async function () {
@@ -241,7 +256,7 @@ describe("XmzSwapV2 protocol fee", function () {
 
     it("never blocks a claim when the treasury cannot receive, and keeps the fees owed", async function () {
       const rejecting = await (await ethers.getContractFactory("RejectEther")).deploy();
-      swap = await Factory.deploy(await rejecting.getAddress(), FEE_BPS);
+      swap = await Factory.deploy(await rejecting.getAddress(), FEE_BPS, ZERO);
       const { s, claimSecret } = await create();
       await swap.setReady(s);
       await swap.connect(claimer).claim(s, claimSecret);

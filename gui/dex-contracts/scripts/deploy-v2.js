@@ -1,8 +1,10 @@
 // Deploys XmzSwapV2 (the swap contract with the protocol fee) on any configured EVM chain.
-//   MONZERO_TREASURY=0x... npx hardhat run --network <name> scripts/deploy-v2.js
+//   MONZERO_TREASURY=0x... MONZERO_TOKEN=0x... npx hardhat run --network <name> scripts/deploy-v2.js
 //
 //   MONZERO_TREASURY  the address that receives the fees (the operator's Ledger address);
 //                     required, EIP-55 checksummed, never the deployer.
+//   MONZERO_TOKEN     the one token the contract takes besides the chain's coin (USDT on this
+//                     chain), EIP-55 checksummed, or "none" for the coin only; required.
 //   MONZERO_FEE_BPS   the fee in basis points, default 30 (0.3%); the contract caps it at 100.
 //
 // Mainnet chains also need MONZERO_DEX_EVM_MAINNET=I_ACCEPT_REAL_FUNDS_RISK (as deploy.js).
@@ -24,10 +26,15 @@ function settings(deployer) {
   if (treasury === deployer) throw new Error("MONZERO_TREASURY is the deployer's hot key: use the Ledger address");
   const feeBps = Number(process.env.MONZERO_FEE_BPS ?? 30);
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 100) throw new Error("MONZERO_FEE_BPS must be 0..100");
-  return { treasury, feeBps };
+  const asked = process.env.MONZERO_TOKEN || "";
+  const token = asked === "none" ? ethers.ZeroAddress : asked;
+  if (asked !== "none" && (!ethers.isAddress(asked) || ethers.getAddress(asked) !== asked || asked === ethers.ZeroAddress)) {
+    throw new Error('set MONZERO_TOKEN to the token address, EIP-55 checksummed, or "none"');
+  }
+  return { treasury, feeBps, token };
 }
 
-// The runtime code with every immutable (TREASURY, FEE_BPS) zeroed, so the code on chain can
+// The runtime code with every immutable (TREASURY, FEE_BPS, TOKEN) zeroed, so the code on chain can
 // be compared with the compiled artifact
 async function masked(code) {
   const info = await artifacts.getBuildInfo(`contracts/${NAME}.sol:${NAME}`);
@@ -47,12 +54,13 @@ async function main() {
   if (fs.existsSync(out)) throw new Error(`${out} exists: already deployed (delete it to deploy a new contract)`);
 
   const [deployer] = await ethers.getSigners();
-  const { treasury, feeBps } = settings(deployer.address);
+  const { treasury, feeBps, token } = settings(deployer.address);
+  if (token !== ethers.ZeroAddress && (await ethers.provider.getCode(token)) === "0x") throw new Error("MONZERO_TOKEN is not a contract on this chain");
   const balance = await ethers.provider.getBalance(deployer);
   console.log(`network ${network.name} (chain ${id}) deployer ${deployer.address} balance ${ethers.formatEther(balance)}`);
-  console.log(`treasury ${treasury}  fee ${feeBps} bps (${feeBps / 100}%)`);
+  console.log(`treasury ${treasury}  fee ${feeBps} bps (${feeBps / 100}%)  token ${token}`);
 
-  const swap = await (await ethers.getContractFactory(NAME, deployer)).deploy(treasury, feeBps);
+  const swap = await (await ethers.getContractFactory(NAME, deployer)).deploy(treasury, feeBps, token);
   const tx = swap.deploymentTransaction();
   console.log("deploy tx", tx.hash);
   const local = id === 31337; // Hardhat's in-process chain mines only on demand
@@ -66,6 +74,7 @@ async function main() {
   }
   if ((await swap.TREASURY()) !== treasury) throw new Error("TREASURY on chain differs");
   if (Number(await swap.FEE_BPS()) !== feeBps) throw new Error("FEE_BPS on chain differs");
+  if ((await swap.TOKEN()) !== token) throw new Error("TOKEN on chain differs");
 
   const record = {
     network: network.name,
@@ -74,6 +83,7 @@ async function main() {
     version: 2,
     treasury,
     feeBps,
+    token,
     deployer: deployer.address,
     deployTx: tx.hash,
     block: receipt.blockNumber,

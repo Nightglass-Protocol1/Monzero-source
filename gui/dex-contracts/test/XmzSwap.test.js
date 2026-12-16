@@ -48,7 +48,7 @@ async function emits(promise, contract, name, args) {
 // Version 2's fee itself is tested in XmzSwapV2.test.js.
 const VARIANTS = [
   { name: "XmzSwap", deploy: (f) => f.deploy() },
-  { name: "XmzSwapV2", label: "XmzSwapV2 (0% fee)", deploy: (f, treasury) => f.deploy(treasury, 0) },
+  { name: "XmzSwapV2", label: "XmzSwapV2 (0% fee)", deploy: (f, treasury, token = ZERO) => f.deploy(treasury, 0, token) },
 ];
 
 for (const variant of VARIANTS)
@@ -255,6 +255,8 @@ describe(variant.label ?? variant.name, function () {
   describe("tokens", function () {
     async function token(name) {
       const t = await (await ethers.getContractFactory(name)).deploy();
+      // Version 2 takes only the token it is deployed for
+      swap = await variant.deploy(await ethers.getContractFactory(variant.name), await stranger.getAddress(), await t.getAddress());
       await t.mint(await owner.getAddress(), 1000n);
       await t.approve(await swap.getAddress(), 1000n);
       return t;
@@ -293,7 +295,7 @@ describe(variant.label ?? variant.name, function () {
       await revertsWith(
         swap.newSwap(await claimer.getAddress(), c, c, D1, D2, await stranger.getAddress(), 100n, 1),
         swap,
-        "TransferFailed",
+        variant.name === "XmzSwapV2" ? "UnsupportedAsset" : "TransferFailed",
       );
     });
   });

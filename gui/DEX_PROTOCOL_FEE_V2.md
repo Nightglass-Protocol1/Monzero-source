@@ -71,7 +71,7 @@ instructions. Version 1 remains the default.
 
 ## Tests
 
-- `npx hardhat test` (107): the whole version 1 suite also runs against `XmzSwapV2` at 0% fee
+- `npx hardhat test` (108): the whole version 1 suite also runs against `XmzSwapV2` at 0% fee
   (it must behave exactly like v1); `test/XmzSwapV2.test.js` covers the fee (amounts, rounding,
   relayed claims, refunds, tokens incl. USDT-style, re-entrancy, withdrawals, a treasury that
   refuses payment, immutability); `test/connector-v2.test.js` covers the clients.
@@ -84,7 +84,7 @@ instructions. Version 1 remains the default.
 1. **Treasury addresses** from Ledger Live: the Ethereum account address (EIP-55, as shown) and
    the Solana account address. Public addresses only, never the recovery phrase.
 2. **Independent review** of `XmzSwapV2.sol` and `program-v2` (the payout path changed).
-3. **Testnets**: `MONZERO_TREASURY=<addr> npx hardhat run --network bscTestnet scripts/deploy-v2.js`
+3. **Testnets**: `MONZERO_TREASURY=<addr> MONZERO_TOKEN=<USDT on that chain, or none> npx hardhat run --network bscTestnet scripts/deploy-v2.js`
    (and Sepolia); Solana devnet with the test key; run a full trade through the wallet on each.
 4. **Wallet** (desktop and Android builds; that code is not in this repository):
    v2 addresses and program id, the fee-vault account on Solana claims, expected proceeds
@@ -96,7 +96,7 @@ instructions. Version 1 remains the default.
    program id, then at once `InitFeeVault` and `InitFeeVaultSpl` for USDT
    (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`). The treasury needs a USDT token account
    before `WithdrawFeesSpl` (Ledger Live opens one on the first USDT receipt).
-7. **Mainnet EVM**: `MONZERO_DEX_EVM_MAINNET=I_ACCEPT_REAL_FUNDS_RISK MONZERO_TREASURY=<ledger> npx hardhat run --network bsc scripts/deploy-v2.js`, then Ethereum.
+7. **Mainnet EVM**: `MONZERO_DEX_EVM_MAINNET=I_ACCEPT_REAL_FUNDS_RISK MONZERO_TREASURY=<ledger> MONZERO_TOKEN=<USDT on that chain> npx hardhat run --network bsc scripts/deploy-v2.js`, then Ethereum.
 8. **Cut over**: open the v2 markets, then sign v1 control documents with
    `newTradesEnabled: false`. Swaps already open on v1 settle on v1 as before. Old wallets
    cannot reach v2 markets; a modified client could still call v1 directly (fee-free), which is
