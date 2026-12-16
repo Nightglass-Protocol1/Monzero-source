@@ -193,6 +193,13 @@ fn verify_relay_auth(instructions_ai: &AccountInfo, swap_pda: &Pubkey, claimer: 
     let d = &ed.data;
     if d.len() < 16 || d[0] != 1 { return Err(ProgramError::InvalidArgument); }
     let rd16 = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]) as usize;
+    // The Ed25519 program takes the signature, the key and the message from the instructions these
+    // three fields name. Only "this same instruction" will do: otherwise it checks other bytes than
+    // the ones compared below, and anybody's signature would pass as the claimer's.
+    const SAME_INSTRUCTION: usize = u16::MAX as usize;
+    if rd16(4) != SAME_INSTRUCTION || rd16(8) != SAME_INSTRUCTION || rd16(14) != SAME_INSTRUCTION {
+        return Err(ProgramError::InvalidArgument);
+    }
     let (pk_off, msg_off, msg_size) = (rd16(6), rd16(10), rd16(12));
     if pk_off + 32 > d.len() || msg_off + msg_size > d.len() { return Err(ProgramError::InvalidArgument); }
     if &d[pk_off..pk_off + 32] != claimer.as_ref() { return Err(ProgramError::InvalidArgument); }
@@ -412,6 +419,17 @@ mod spl {
         Ok(Mint::unpack(&mint_ai.data.borrow()).map_err(|_| ProgramError::InvalidAccountData)?.decimals)
     }
 
+    /// What the swap's own vault holds: at least the swap's amount. Anyone can send tokens to it, and
+    /// an account that still holds some cannot be closed, so settling always empties it.
+    fn vault_balance(swap: &Swap, swap_ai: &AccountInfo, vault_ai: &AccountInfo) -> Result<u64, ProgramError> {
+        let vault = Pubkey::create_program_address(&[VAULT_SEED, swap_ai.key.as_ref(), &[swap.vault_bump]], swap_ai.owner)
+            .map_err(|_| ProgramError::InvalidSeeds)?;
+        if vault_ai.key != &vault { return Err(ProgramError::InvalidSeeds); }
+        let held = TokenAccount::unpack(&vault_ai.data.borrow()).map_err(|_| ProgramError::InvalidAccountData)?.amount;
+        if held < swap.amount { return Err(ProgramError::InsufficientFunds); }
+        Ok(held)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new_spl(program_id: &Pubkey, accounts: &[AccountInfo], cc: [u8; 32], rc: [u8; 32],
         dur1: u64, dur2: u64, amount: u64, nonce: u64) -> ProgramResult {
@@ -538,7 +556,7 @@ mod spl {
             &swap.claim_commitment, &swap.refund_commitment, &amount_le, &nonce_le, &bump_arr];
         let decimals = mint_decimals(mint_ai)?;
         let kept = fee.map_or(0, |f| f.1);
-        let to_dest = swap.amount.checked_sub(kept).ok_or(ProgramError::InsufficientFunds)?;
+        let to_dest = vault_balance(swap, swap_ai, vault_ai)?.checked_sub(kept).ok_or(ProgramError::InsufficientFunds)?;
         if let Some((fee_vault, kept)) = fee {
             if kept > 0 {
                 invoke_signed(
@@ -597,7 +615,8 @@ mod spl {
         check_token_fee_vault(program_id, fee_vault, mint_ai.key)?;
 
         let kept = logic::protocol_fee(swap.amount, FEE_BPS);
-        let to_claimer = swap.amount.checked_sub(kept).and_then(|v| v.checked_sub(fee)).ok_or(ProgramError::InsufficientFunds)?;
+        // Anything beyond the swap's amount goes to the claimer, not to the relayer
+        let to_claimer = vault_balance(&swap, swap_ai, vault_ai)?.checked_sub(kept).and_then(|v| v.checked_sub(fee)).ok_or(ProgramError::InsufficientFunds)?;
         let amount_le = swap.amount.to_le_bytes();
         let nonce_le = swap.nonce.to_le_bytes();
         let bump_arr = [swap.bump];
