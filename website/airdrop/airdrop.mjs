@@ -254,10 +254,36 @@ async function registerFlow() {
     rememberAddress(addr);
     const token = r.token || ls.get(TOKEN_KEY);
     ls.del(REF_KEY);
-    if (!r.token && !token) { err.textContent = "This address is already registered on another device — open this page there, or it will still count."; return; }
+    if (!r.token && !token) { await startProof(addr); return; }
     if (r.existing) await refresh(token); else render(r.status, token);
   } catch (e) { err.textContent = e.message; }
   finally { $("ad-join-btn").disabled = false; }
+}
+
+// The address has an entry but this browser does not hold its token (another device, cleared
+// storage, or somebody else entered it): the owner signs a message in the wallet and gets it back.
+let proofAddress = "";
+async function startProof(addr) {
+  const { message } = await api("prove_start", { method: "POST", body: { address: addr } });
+  proofAddress = addr;
+  $("ad-prove-msg").value = message; $("ad-prove-sig").value = ""; $("ad-prove-error").textContent = "";
+  $("ad-prove").hidden = false;
+  $("ad-prove").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+async function proveFlow() {
+  const err = $("ad-prove-error"), btn = $("ad-prove-btn");
+  err.textContent = "";
+  const signature = $("ad-prove-sig").value.trim();
+  if (!signature) { err.textContent = "Paste the signature from your wallet."; return; }
+  btn.disabled = true;
+  try {
+    const r = await api("prove", { method: "POST", body: { address: proofAddress, message: $("ad-prove-msg").value, signature, ref: knownRef(), device: device(), fp: await fingerprint() } });
+    ls.set(TOKEN_KEY, r.token); ls.set(TOKEN_AT_KEY, String(Date.now()));
+    rememberAddress(proofAddress);
+    $("ad-prove").hidden = true;
+    render(r.status, r.token);
+  } catch (e) { err.textContent = e.message; }
+  finally { btn.disabled = false; }
 }
 
 async function loadLeaderboard() {
@@ -331,6 +357,10 @@ async function init() {
 
   $("ad-register-form").addEventListener("submit", (e) => { e.preventDefault(); registerFlow(); });
   $("ad-reset").addEventListener("click", () => { ls.del(TOKEN_KEY); ls.del(TOKEN_AT_KEY); showRegister(); });
+  $("ad-prove").addEventListener("submit", (e) => { e.preventDefault(); proveFlow(); });
+  $("ad-prove-copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText($("ad-prove-msg").value); $("ad-prove-copy").textContent = "Copied"; setTimeout(() => ($("ad-prove-copy").textContent = "Copy"), 1500); } catch { $("ad-prove-msg").select(); }
+  });
   $("ad-refcopy").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($("ad-reflink").value); $("ad-refcopy").textContent = "Copied"; setTimeout(() => ($("ad-refcopy").textContent = "Copy"), 1500); } catch { $("ad-reflink").select(); }
   });

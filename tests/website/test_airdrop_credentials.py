@@ -5,7 +5,7 @@ from pathlib import Path
 import requests
 root=Path(__file__).resolve().parents[2];site=root/'website'
 ADDR=['FWPbFrwvRqpWTMDJAAeT3wAGsCUvERHyEAZJySDBDTKJJxr4q9gNStxSZghEAmtgvd49oySaDP9WGV1KVDeDXFBfM748KwK',
- 'Fj4gs1bC1Wf82NWMYCm7gaifFntWiVDz83ZYNEVtwyUmSWxPAAM8Bjy4XwbK2k91Jq5VG3ndJLHrDhs2SoYPryYEBwWxL9J']
+ 'FYQvz5cy3RHYZ3r2Sdhah8d2uKkSCfLvFQh31TixpSkNfV2J63e92TKeXQUypJvULFHFp4KsdnUqva5MNBziDWYaSdg5S6v']
 KEY='k'*40;NEWKEY='n'*40
 with tempfile.TemporaryDirectory() as tmp:
  private=Path(tmp)
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
   assert post('status',token=t).status_code==404 and post('rotate',token=t).status_code==404
   assert requests.get(API+'rotate',params={'token':n}).status_code==404
   # Joining with someone's address proves nothing: no token, no Telegram code
-  r=post('register',address=ADDR[0]).json();assert r['existing'] and r['token'] is None and r['status']['tg_code'] is None
+  r=post('register',address=ADDR[0]).json();assert r=={'ok':True,'existing':True,'token':None},r   # nothing about the entry without its token
   # Telegram code: this entry only, expires, dead once linked; the dashboard token is not one
   find=lambda c,at=0:lib(f'$p=adParticipantByTelegramCode("{c}",time()+{at}); echo $p["id"] ?? 0;')
   code=post('status',token=n).json()['status']['tg_code']

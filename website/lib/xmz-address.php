@@ -128,3 +128,63 @@ function xmzParseAddress(mixed $input): array {
     return ['network' => $found[0], 'kind' => $found[1], 'address' => $text,
         'payment_id' => $found[1] === 'integrated' ? bin2hex(substr($keys, 64, 8)) : null];
 }
+
+// ---- Signed messages (wallet "Sign/verify"), as wallet2::verify with a SigV2 spend-key signature ----
+
+// Extended twisted Edwards coordinates over 2^255-19: [X, Y, Z, T].
+function xmzPointAdd(array $a, array $b): array {
+    static $p = null, $d2;
+    if ($p === null) { $p = gmp_sub(gmp_pow(2, 255), 19); $d2 = gmp_mod(gmp_mul(2, gmp_mul(-121665, gmp_invert(121666, $p))), $p); }
+    $A = gmp_mul(gmp_sub($a[1], $a[0]), gmp_sub($b[1], $b[0])); $B = gmp_mul(gmp_add($a[1], $a[0]), gmp_add($b[1], $b[0]));
+    $C = gmp_mul(gmp_mod(gmp_mul($a[3], $d2), $p), $b[3]); $D = gmp_mul(gmp_mul(2, $a[2]), $b[2]);
+    $E = gmp_mod(gmp_sub($B, $A), $p); $F = gmp_mod(gmp_sub($D, $C), $p); $G = gmp_mod(gmp_add($D, $C), $p); $H = gmp_mod(gmp_add($B, $A), $p);
+    return [gmp_mod(gmp_mul($E, $F), $p), gmp_mod(gmp_mul($G, $H), $p), gmp_mod(gmp_mul($F, $G), $p), gmp_mod(gmp_mul($E, $H), $p)];
+}
+function xmzPointMul(GMP $k, array $point): array {
+    $r = [gmp_init(0), gmp_init(1), gmp_init(1), gmp_init(0)];
+    for ($i = strlen(gmp_strval($k, 2)) - 1; $i >= 0; $i--) { $r = xmzPointAdd($r, $r); if (gmp_testbit($k, $i)) $r = xmzPointAdd($r, $point); }
+    return $r;
+}
+function xmzPointDecode(string $key): ?array {
+    if (strlen($key) !== 32 || !xmzValidPoint($key)) return null;
+    $p = gmp_sub(gmp_pow(2, 255), 19);
+    $y = gmp_import(strrev($key), 1, GMP_MSW_FIRST | GMP_BIG_ENDIAN);
+    $sign = gmp_testbit($y, 255); if ($sign) gmp_clrbit($y, 255);
+    $yy = gmp_mod(gmp_mul($y, $y), $p);
+    $d = gmp_mod(gmp_mul(-121665, gmp_invert(121666, $p)), $p);
+    $xx = gmp_mod(gmp_mul(gmp_sub($yy, 1), gmp_invert(gmp_add(gmp_mul($d, $yy), 1), $p)), $p);
+    $x = gmp_powm($xx, gmp_div_q(gmp_add($p, 3), 8), $p);
+    if (gmp_cmp(gmp_mod(gmp_mul($x, $x), $p), $xx) !== 0) $x = gmp_mod(gmp_mul($x, gmp_powm(2, gmp_div_q(gmp_sub($p, 1), 4), $p)), $p);
+    if (gmp_testbit($x, 0) !== $sign) $x = gmp_mod(gmp_neg($x), $p);
+    return [$x, $y, gmp_init(1), gmp_mod(gmp_mul($x, $y), $p)];
+}
+function xmzPointEncode(array $a): string {
+    $p = gmp_sub(gmp_pow(2, 255), 19); $z = gmp_invert($a[2], $p);
+    $x = gmp_mod(gmp_mul($a[0], $z), $p); $y = gmp_mod(gmp_mul($a[1], $z), $p);
+    if (gmp_testbit($x, 0)) gmp_setbit($y, 255);
+    return strrev(str_pad(gmp_export($y, 1, GMP_MSW_FIRST | GMP_BIG_ENDIAN), 32, "\x00", STR_PAD_LEFT));
+}
+
+// True when $signature ("SigV2...") is $message signed with the spend key of $address.
+function xmzVerifyMessage(string $address, string $message, string $signature): bool {
+    $parsed = xmzParseAddress($address);
+    $signature = trim($signature);
+    if (isset($parsed['error']) || !str_starts_with($signature, 'SigV2') || strlen($signature) > 120) return false;
+    $sig = xmzBase58Decode(substr($signature, 5));
+    if ($sig === null || strlen($sig) !== 64) return false;
+    $body = substr((string)xmzBase58Decode($parsed['address']), 0, -4);
+    $keys = substr($body, xmzReadVarint($body)[1]);
+    $spend = substr($keys, 0, 32); $view = substr($keys, 32, 32);
+    $len = ''; $n = strlen($message);
+    do { $len .= chr(($n & 0x7f) | ($n > 0x7f ? 0x80 : 0)); $n >>= 7; } while ($n > 0);
+    $hash = xmzKeccak256("MonzeroMessageSignature\x00" . $spend . $view . "\x00" . $len . $message);
+    $order = gmp_add(gmp_pow(2, 252), gmp_init('27742317777372353535851937790883648493'));
+    $num = fn(string $b) => gmp_import(strrev($b), 1, GMP_MSW_FIRST | GMP_BIG_ENDIAN);
+    $c = $num(substr($sig, 0, 32)); $r = $num(substr($sig, 32, 32));
+    if (gmp_cmp($c, $order) >= 0 || gmp_cmp($r, $order) >= 0) return false;
+    $P = xmzPointDecode($spend); $G = xmzPointDecode("\x58" . str_repeat("\x66", 31));
+    if ($P === null || $G === null) return false;
+    $comm = xmzPointEncode(xmzPointAdd(xmzPointMul($c, $P), xmzPointMul($r, $G)));
+    if ($comm === "\x01" . str_repeat("\x00", 31)) return false;
+    return gmp_cmp(gmp_mod($num(xmzKeccak256($hash . $spend . $comm)), $order), $c) === 0;
+}

@@ -84,7 +84,23 @@ if ($action === 'register' && $method === 'POST') {
     $p = $res['participant'];
     // An address is public, so typing one proves nothing: an existing entry is not marked as used from
     // this browser here, or anyone could get it disqualified as a duplicate. Only its token does that.
-    out(200, ['ok' => true, 'existing' => $res['existing'], 'token' => $res['token'], 'ref_code' => $p['ref_code'], 'status' => adStatus($p, !$res['existing'])]);
+    // Nor does it show the entry's progress: that needs its token.
+    if ($res['existing']) out(200, ['ok' => true, 'existing' => true, 'token' => null]);
+    out(200, ['ok' => true, 'existing' => false, 'token' => $res['token'], 'ref_code' => $p['ref_code'], 'status' => adStatus($p, true)]);
+}
+// Proof of ownership: the wallet signs a message, and the entry goes to whoever can sign for it.
+if ($action === 'prove_start' && $method === 'POST') {
+    $parsed = xmzParseAddress(str_param(body(), 'address', 120));
+    if (isset($parsed['error'])) out(400, ['error' => $parsed['error']]);
+    out(200, ['message' => adProofMessage($parsed['address'], $now)]);
+}
+if ($action === 'prove' && $method === 'POST') {
+    if (adRateLimited(adClientHash(), 'prove', 20, 3600)) out(429, ['error' => 'Too many tries. Wait an hour and try again.']);
+    $b = body();
+    $res = adProve(str_param($b, 'address', 120), str_param($b, 'message', 200), str_param($b, 'signature', 200), str_param($b, 'ref', 8),
+        adClientHash(), adDeviceHash(str_param($b, 'device', 32)), adFpHash(str_param($b, 'fp', 128)));
+    if (isset($res['error'])) out(400, ['error' => $res['error']]);
+    out(200, ['ok' => true, 'token' => $res['token'], 'status' => adStatus($res['participant'], true)]);
 }
 // The token is only taken from a POST body: in the address it would end up in access logs and history.
 if ($action === 'status' && $method !== 'POST') {

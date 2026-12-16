@@ -8,7 +8,7 @@ from pathlib import Path
 import requests
 root=Path(__file__).resolve().parents[2];site=root/'website'
 ADDR=['FWPbFrwvRqpWTMDJAAeT3wAGsCUvERHyEAZJySDBDTKJJxr4q9gNStxSZghEAmtgvd49oySaDP9WGV1KVDeDXFBfM748KwK',
- 'Fj4gs1bC1Wf82NWMYCm7gaifFntWiVDz83ZYNEVtwyUmSWxPAAM8Bjy4XwbK2k91Jq5VG3ndJLHrDhs2SoYPryYEBwWxL9J',
+ 'FYQvz5cy3RHYZ3r2Sdhah8d2uKkSCfLvFQh31TixpSkNfV2J63e92TKeXQUypJvULFHFp4KsdnUqva5MNBziDWYaSdg5S6v',
  'FQLhxULkbyx4886T7196doS9GPMzexD9gXpsZJDwVjeRVdFCSoHnv7KPbBeGpzJBzHRCAs9UxqeoyFQMYbqSWYTfJJCEnHf',
  'FS1LtxYqTVPRDV5aAhLJzQCjDz2ViLRduE3ijDZu3osWKBjMGkV1XPk4pfDUMqt1Aiezvephdqm6YD19GKFD9ZcXVUEgtLB']
 SECRET=secrets.token_hex(32)
@@ -47,8 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
   # Attack: A (older) types B's public address in A's browser. B must not be touched, then or by the tick.
   r=reg(ADDR[1],'198.51.100.1',d1);assert r.status_code==200 and r.json()['existing'] and r.json()['token'] is None,r.text
-  assert not r.json()['status']['disqualified'],'typing an address disqualified its owner'
-  assert tick()['duplicates_disqualified']==0 and not status(tb,'203.0.113.7',d2)['disqualified']
+  assert tick()['duplicates_disqualified']==0 and not status(tb,'203.0.113.7',d2)['disqualified'],'typing an address disqualified its owner'
   seen=lib("$q=adDb()->prepare(\"SELECT COUNT(*) FROM participant_seen s JOIN participants p ON p.id=s.participant_id WHERE s.kind='device' AND p.address=?\"); $q->execute(['"+ADDR[1]+"']); echo $q->fetchColumn();")
   assert seen=='1',seen   # only B's own browser
 

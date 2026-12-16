@@ -17,6 +17,7 @@ return [
     'topup_buffer'   => 1000,             // headroom kept above what is already committed
     'mining_days_required' => 7,          // distinct days a miner must be active to earn the mining reward
     'one_per_person' => true,             // one entry per device/network; later duplicates are auto-disqualified (owner can reinstate)
+    'max_new_per_day' => 5,               // new entries one network may make per day (0 = no limit); a shared home is fine
     'max_per_ip'     => 3,                // only used when one_per_person is false                // max airdrop entries per IP (0 = no limit). Lenient for shared NAT.
     'trusted_proxies' => [],              // e.g. ['173.245.48.0/20'] if a CDN sets CF-Connecting-IP / X-Real-IP
     'starts_at'      => 0,                // unix time, 0 = now
