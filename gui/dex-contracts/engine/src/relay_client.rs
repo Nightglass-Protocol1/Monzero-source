@@ -89,12 +89,16 @@ impl RelayClient {
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+        self.get_up_to(url, 16 * 1024 * 1024).await
+    }
+
+    async fn get_up_to<T: serde::de::DeserializeOwned>(&self, url: &str, most: usize) -> Result<T, String> {
         let r = self.http.get(url).send().await.map_err(|e| e.to_string())?;
         if !r.status().is_success() {
             return Err(format!("HTTP {}", r.status()));
         }
         let bytes = r.bytes().await.map_err(|e| e.to_string())?;
-        if bytes.len() > 16 * 1024 * 1024 {
+        if bytes.len() > most {
             return Err("response too large".into());
         }
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
@@ -190,13 +194,16 @@ impl RelayClient {
         self.post_all("/v1/mail", &serde_json::to_value(envelope).expect("serializes")).await
     }
 
-    /// Every letter for a mailbox, from every relay (duplicates removed)
+    /// Every letter for a mailbox, from every relay (duplicates removed). Anyone can write to a
+    /// mailbox, so there may be many that will not open: all are returned, since looking only at
+    /// the first few would let junk hide a real letter.
     pub async fn mail(&self, to: B256) -> Vec<(u64, Bytes)> {
         let mut out: Vec<(u64, Bytes)> = vec![];
+        let mut seen = std::collections::HashSet::new();
         for r in &self.relays {
-            if let Ok(m) = self.get::<Mail>(&format!("{r}/v1/mail?to={to}")).await {
-                for item in m.mail.into_iter().take(64) {
-                    if !out.iter().any(|(_, s)| s == &item.sealed) {
+            if let Ok(m) = self.get_up_to::<Mail>(&format!("{r}/v1/mail?to={to}"), 80 * 1024 * 1024).await {
+                for item in m.mail.into_iter().take(50_000) {
+                    if seen.insert(item.sealed.clone()) {
                         out.push((item.at, item.sealed));
                     }
                 }

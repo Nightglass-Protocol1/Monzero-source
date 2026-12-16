@@ -34,9 +34,7 @@ pub const MAX_PENDING: usize = 500;
 pub const INTERVALS: [u64; 3] = [3600, 4 * 3600, 24 * 3600];
 /// Mail is kept this long; senders resend until answered
 pub const MAIL_SECS: u64 = 2 * 3600;
-/// A BTC trade's negotiation runs over relay mail for hours (keepalives every minute)
-pub const MAIL_PER_BOX: usize = 2048;
-/// All mail held at once, in bytes
+/// All mail held at once, in bytes (see `mail_cost`)
 pub const MAIL_TOTAL: usize = 256 * 1024 * 1024;
 /// An open offer whose maker read none of its mailboxes for this long is "stale": its maker is not
 /// there to answer a take. The released apps (desktop v1.3.8-v1.3.12, Android 1.1.x, the Monzero
@@ -65,6 +63,32 @@ pub fn default_min_gas(chain_id: u64) -> U256 {
         Some(monzero_dex_evm::Chain::SolMainnet) => U256::from(500_000u64),             // 0.0005 SOL
         _ => U256::from(1u64),
     }
+}
+
+/// One mailbox. A BTC trade's negotiation runs over relay mail for hours (keepalives every minute)
+pub const MAIL_PER_BOX: usize = 32 * 1024 * 1024;
+/// What one sender (a network address, see `http::sender_net`) may have waiting, in all mailboxes
+/// (monzero.org forwards the phone links of all its visitors as one sender)
+pub const MAIL_PER_SENDER: usize = 64 * 1024 * 1024;
+/// What one sender may have waiting in one mailbox: about 20 takes, or hours of BTC negotiation
+pub const MAIL_PER_SENDER_BOX: usize = 8 * 1024 * 1024;
+/// Most sealed bytes in one answer to a reader that asks for everything: apps refuse an answer
+/// above 16 MB, and hex doubles it
+pub const MAIL_PER_READ: usize = 6 * 1024 * 1024;
+
+/// What a letter counts for: at least 1 KB, so many tiny letters cost as much as they take to keep
+fn mail_cost(sealed: &Bytes) -> usize {
+    sealed.len().max(1024)
+}
+
+/// Who left a letter: a number from the sender's address that means nothing outside this process
+pub type MailSender = u64;
+
+#[derive(Clone)]
+struct KeptLetter {
+    at: u64,
+    from: MailSender,
+    sealed: Bytes,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -291,11 +315,13 @@ struct State {
     pending: HashMap<(u64, TxId), u64>,
     /// listing id -> the maker's signed Solana account
     sol_accounts: HashMap<B256, SignedSolAccount>,
-    /// mailbox -> (received at, sealed letter)
-    mail: HashMap<B256, Vec<(u64, Bytes)>>,
+    /// mailbox -> its letters, oldest first
+    mail: HashMap<B256, Vec<KeptLetter>>,
     mail_bytes: usize,
     /// maker -> completed trades of its offers
     fills: HashMap<Address, u32>,
+    /// sender -> what it has waiting in all mailboxes
+    mail_by_sender: HashMap<MailSender, usize>,
 }
 
 impl State {
@@ -305,6 +331,38 @@ impl State {
             *self.fills.entry(o.listing.maker).or_default() += 1;
         }
         self.prints.push(p);
+    }
+
+    /// Drops letters of `from` (in `only`, or anywhere) until `need` bytes are free again
+    fn evict_mail(&mut self, from: MailSender, only: Option<B256>, need: usize) {
+        let mut freed = 0;
+        for (to, letters) in self.mail.iter_mut() {
+            if only.is_some_and(|o| o != *to) {
+                continue;
+            }
+            letters.retain(|l| {
+                let drop = l.from == from && freed < need;
+                if drop {
+                    freed += mail_cost(&l.sealed);
+                }
+                !drop
+            });
+            if freed >= need {
+                break;
+            }
+        }
+        self.forget_mail(from, freed);
+        self.mail.retain(|_, b| !b.is_empty());
+    }
+
+    fn forget_mail(&mut self, from: MailSender, bytes: usize) {
+        self.mail_bytes -= bytes;
+        if let Some(n) = self.mail_by_sender.get_mut(&from) {
+            *n -= bytes;
+            if *n == 0 {
+                self.mail_by_sender.remove(&from);
+            }
+        }
     }
 }
 
@@ -1009,42 +1067,98 @@ impl<C: ChainView> Relay<C> {
     }
 
     /// Leaves a sealed letter for a mailbox. Idempotent for the same letter.
-    pub fn post_mail(&self, to: B256, sealed: Bytes, now: u64) -> Result<(), RelayError> {
+    ///
+    /// Anyone may write to any mailbox: that is how a buyer first reaches a maker it has never met,
+    /// so there is nothing the sender could prove about the mailbox. What keeps one sender from
+    /// using up a mailbox (or the relay) is its share: it has a budget, and when space runs out the
+    /// letters of whoever holds the most make room for a sender holding less.
+    pub fn post_mail(&self, to: B256, sealed: Bytes, from: MailSender, now: u64) -> Result<(), RelayError> {
         if sealed.len() > MAX_SEALED || sealed.len() < 48 || to == B256::ZERO {
             return Err(RelayError::BadMail);
         }
+        let cost = mail_cost(&sealed);
         let mut s = self.state();
-        if s.mail.get(&to).is_some_and(|b| b.iter().any(|(_, m)| m == &sealed)) {
-            return Ok(());
+        let mut in_box: HashMap<MailSender, usize> = HashMap::new();
+        for l in s.mail.get(&to).into_iter().flatten() {
+            if l.sealed == sealed {
+                return Ok(());
+            }
+            *in_box.entry(l.from).or_default() += mail_cost(&l.sealed);
         }
-        if s.mail.get(&to).is_some_and(|b| b.len() >= MAIL_PER_BOX) || s.mail_bytes + sealed.len() > MAIL_TOTAL {
+        let own_box = in_box.get(&from).copied().unwrap_or(0) + cost;
+        let own_all = s.mail_by_sender.get(&from).copied().unwrap_or(0) + cost;
+        if own_box > MAIL_PER_SENDER_BOX || own_all > MAIL_PER_SENDER {
             return Err(RelayError::Full);
         }
-        s.mail_bytes += sealed.len();
-        s.mail.entry(to).or_default().push((now, sealed));
+        let heaviest = |m: &HashMap<MailSender, usize>| m.iter().max_by_key(|(_, n)| **n).map(|(f, n)| (*f, *n));
+        let over = (in_box.values().sum::<usize>() + cost).saturating_sub(MAIL_PER_BOX);
+        if over > 0 {
+            match heaviest(&in_box) {
+                Some((f, n)) if f != from && n > own_box => s.evict_mail(f, Some(to), over),
+                _ => return Err(RelayError::Full),
+            }
+        }
+        let over = (s.mail_bytes + cost).saturating_sub(MAIL_TOTAL);
+        if over > 0 {
+            match heaviest(&s.mail_by_sender) {
+                Some((f, n)) if f != from && n > own_all => s.evict_mail(f, None, over),
+                _ => return Err(RelayError::Full),
+            }
+        }
+        s.mail_bytes += cost;
+        *s.mail_by_sender.entry(from).or_default() += cost;
+        s.mail.entry(to).or_default().push(KeptLetter { at: now, from, sealed });
         Ok(())
     }
 
-    /// Letters for a mailbox received at or after `since`, oldest first
+    /// Letters for a mailbox received at or after `since`, oldest first. A reader that asks for
+    /// everything gets one letter of each sender in turn, up to `MAIL_PER_READ`: apps look at the
+    /// first 64 letters only, so one sender's pile must not hide another's letter behind it.
     pub fn mail(&self, to: B256, since: u64) -> Vec<(u64, Bytes)> {
-        self.state().mail.get(&to).map(|b| b.iter().filter(|(at, _)| *at >= since).cloned().collect()).unwrap_or_default()
+        let s = self.state();
+        let Some(letters) = s.mail.get(&to) else { return vec![] };
+        if since > 0 {
+            return letters.iter().filter(|l| l.at >= since).map(|l| (l.at, l.sealed.clone())).collect();
+        }
+        let mut turn: HashMap<MailSender, usize> = HashMap::new();
+        let mut order: Vec<(usize, &KeptLetter)> = letters
+            .iter()
+            .map(|l| {
+                let n = turn.entry(l.from).or_default();
+                *n += 1;
+                (*n, l)
+            })
+            .collect();
+        order.sort_by_key(|(n, _)| *n); // stable: oldest first within a turn
+        let mut room = MAIL_PER_READ;
+        let mut out = vec![];
+        for (_, l) in order {
+            if l.sealed.len() > room {
+                break;
+            }
+            room -= l.sealed.len();
+            out.push((l.at, l.sealed.clone()));
+        }
+        out
     }
 
     /// Closes expired offers and forgets old ones
     pub fn prune(&self, now: u64) {
         let mut s = self.state();
-        let mut freed = 0;
+        let mut gone: Vec<(MailSender, usize)> = vec![];
         for b in s.mail.values_mut() {
-            b.retain(|(at, m)| {
-                let keep = *at + MAIL_SECS > now;
+            b.retain(|l| {
+                let keep = l.at + MAIL_SECS > now;
                 if !keep {
-                    freed += m.len();
+                    gone.push((l.from, mail_cost(&l.sealed)));
                 }
                 keep
             });
         }
         s.mail.retain(|_, b| !b.is_empty());
-        s.mail_bytes -= freed;
+        for (from, bytes) in gone {
+            s.forget_mail(from, bytes);
+        }
         drop(s);
         self.utxo_book().prune(now);
         {

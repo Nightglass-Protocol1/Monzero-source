@@ -260,24 +260,96 @@ fn mail_is_kept_per_mailbox_for_two_hours() {
     let r = relay();
     let (a, b) = (B256::repeat_byte(1), B256::repeat_byte(2));
     let letter = |x: u8| Bytes::from(vec![x; 100]);
-    assert_eq!(r.post_mail(a, letter(1), NOW), Ok(()));
-    assert_eq!(r.post_mail(a, letter(1), NOW), Ok(()), "the same letter again");
-    assert_eq!(r.post_mail(a, letter(2), NOW + 60), Ok(()));
+    assert_eq!(r.post_mail(a, letter(1), 1, NOW), Ok(()));
+    assert_eq!(r.post_mail(a, letter(1), 2, NOW), Ok(()), "the same letter again");
+    assert_eq!(r.post_mail(a, letter(2), 1, NOW + 60), Ok(()));
     assert_eq!(r.mail(a, 0).len(), 2);
     assert_eq!(r.mail(a, NOW + 30).len(), 1);
     assert!(r.mail(b, 0).is_empty());
-    assert_eq!(r.post_mail(b, Bytes::from(vec![0; 10]), NOW), Err(RelayError::BadMail));
-    assert_eq!(r.post_mail(b, Bytes::from(vec![0; MAX_SEALED + 1]), NOW), Err(RelayError::BadMail));
-    assert_eq!(r.post_mail(B256::ZERO, letter(3), NOW), Err(RelayError::BadMail));
-    for i in 0..MAIL_PER_BOX as u32 {
-        r.post_mail(b, Bytes::from((i + 1000).to_be_bytes().repeat(25)), NOW).unwrap();
-    }
-    assert_eq!(r.post_mail(b, letter(99), NOW), Err(RelayError::Full));
+    assert_eq!(r.post_mail(b, Bytes::from(vec![0; 10]), 1, NOW), Err(RelayError::BadMail));
+    assert_eq!(r.post_mail(b, Bytes::from(vec![0; MAX_SEALED + 1]), 1, NOW), Err(RelayError::BadMail));
+    assert_eq!(r.post_mail(B256::ZERO, letter(3), 1, NOW), Err(RelayError::BadMail));
     r.prune(NOW + MAIL_SECS + 1);
     assert_eq!(r.mail(a, 0).len(), 1, "the later letter is still kept");
-    assert_eq!(r.post_mail(b, letter(99), NOW + MAIL_SECS + 1), Ok(()), "room again after expiry");
     r.prune(NOW + 60 + MAIL_SECS);
     assert!(r.mail(a, 0).is_empty());
+    let s = r.state();
+    assert_eq!((s.mail_bytes, s.mail_by_sender.len()), (0, 0), "nothing left on the books");
+}
+
+/// Distinct letters of `len` bytes
+fn junk(n: u32, len: usize) -> Bytes {
+    let mut v = vec![7u8; len];
+    v[..4].copy_from_slice(&n.to_be_bytes());
+    Bytes::from(v)
+}
+
+#[test]
+fn one_sender_cannot_fill_or_bury_a_mailbox() {
+    let r = relay();
+    let maker = B256::repeat_byte(1);
+    let mut n = 0;
+    while r.post_mail(maker, junk(n, MAX_SEALED), 666, NOW) == Ok(()) {
+        n += 1;
+    }
+    assert_eq!(n as usize, MAIL_PER_SENDER_BOX / MAX_SEALED, "stopped at its share of the mailbox");
+    // A buyer who comes later is taken in, and is among the first letters of a readable answer
+    let take = junk(1_000_000, 340_000);
+    assert_eq!(r.post_mail(maker, take.clone(), 5, NOW + 1), Ok(()));
+    let mail = r.mail(maker, 0);
+    assert!(mail.iter().take(2).any(|(_, m)| *m == take));
+    assert!(mail.iter().map(|(_, m)| m.len()).sum::<usize>() <= MAIL_PER_READ);
+    // Tiny letters count for what they take to keep, and cannot push it past an app's 64 either
+    let other = B256::repeat_byte(2);
+    let small = (0..).take_while(|i| r.post_mail(other, junk(*i, 48), 666, NOW) == Ok(())).count();
+    assert_eq!(small, MAIL_PER_SENDER_BOX / 1024);
+    r.post_mail(other, take.clone(), 5, NOW + 1).unwrap();
+    assert!(r.mail(other, 0).iter().take(64).any(|(_, m)| *m == take));
+    // A reader that follows along with `since` still gets every letter
+    assert_eq!(r.mail(other, NOW).len(), small + 1);
+}
+
+#[test]
+fn a_full_mailbox_and_a_full_relay_make_room_for_those_holding_less() {
+    let r = relay();
+    let maker = B256::repeat_byte(1);
+    let mut n = 0;
+    for from in 100..104u64 {
+        while r.post_mail(maker, junk(n, MAX_SEALED), from, NOW) == Ok(()) {
+            n += 1;
+        }
+    }
+    let held = |r: &Relay<Mock>| r.state().mail[&maker].iter().map(|l| mail_cost(&l.sealed)).sum::<usize>();
+    assert_eq!(held(&r), MAIL_PER_BOX);
+    let take = junk(1_000_000, 340_000);
+    assert_eq!(r.post_mail(maker, take.clone(), 5, NOW), Ok(()), "room is made in a full mailbox");
+    assert!(held(&r) <= MAIL_PER_BOX && r.mail(maker, 0).iter().any(|(_, m)| *m == take));
+    // The whole relay: many senders, each at its own limit, over many mailboxes
+    for from in 200..220u64 {
+        for b in 0..4u8 {
+            let to = B256::from(alloy::primitives::U256::from(from * 10 + b as u64 + 1));
+            while r.post_mail(to, junk(n, MAX_SEALED), from, NOW) == Ok(()) {
+                n += 1;
+            }
+        }
+    }
+    assert!(r.state().mail_bytes > MAIL_TOTAL - MAX_SEALED && r.state().mail_bytes <= MAIL_TOTAL);
+    let to = B256::repeat_byte(9);
+    assert_eq!(r.post_mail(to, take.clone(), 6, NOW), Ok(()), "room is made on a full relay");
+    assert_eq!(r.mail(to, 0).len(), 1);
+    let s = r.state();
+    assert!(s.mail_bytes <= MAIL_TOTAL);
+    let kept: usize = s.mail.values().flatten().map(|l| mail_cost(&l.sealed)).sum();
+    assert_eq!((kept, kept), (s.mail_bytes, s.mail_by_sender.values().sum()), "the books match what is kept");
+}
+
+#[test]
+fn an_ipv6_host_counts_as_one_sender() {
+    let net = |s: &str| http::sender_net(s.parse().unwrap());
+    assert_eq!(net("2001:db8:1:2:aaaa::1"), net("2001:db8:1:2:bbbb::2"));
+    assert_ne!(net("2001:db8:1:2::1"), net("2001:db8:1:3::1"));
+    assert_ne!(net("203.0.113.1"), net("203.0.113.2"));
+    assert_eq!(net("::ffff:203.0.113.1"), net("203.0.113.1"));
 }
 
 
@@ -665,7 +737,7 @@ async fn an_offer_whose_maker_stopped_reading_its_mailbox_is_left_out_until_it_r
     assert_eq!(all.last_seen[&B256::repeat_byte(1)], t);
     // A read of somebody else's mailbox, or a letter left for the maker, is no sign of it
     r.polled(B256::repeat_byte(0x99), t);
-    r.post_mail(B256::repeat_byte(0x22), Bytes::from(vec![7; 100]), t).unwrap();
+    r.post_mail(B256::repeat_byte(0x22), Bytes::from(vec![7; 100]), 1, t).unwrap();
     assert_eq!(ids(t).len(), 1);
     // The maker is back: its next read shows the offer again, nothing has to be posted again
     r.polled(B256::repeat_byte(0x22), t + 5);

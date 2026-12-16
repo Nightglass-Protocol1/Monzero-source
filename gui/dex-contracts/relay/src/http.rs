@@ -20,6 +20,19 @@ pub const WRITES_PER_MINUTE: u32 = 120;
 const MAX_BODY: usize = 16 * 1024;
 const MAX_MAIL_BODY: usize = 2 * monzero_dex_evm::mail::MAX_SEALED + 1024;
 
+/// The network a sender counts as: an IPv4 address, or the /64 of an IPv6 one (a single host has
+/// the whole /64 to pick addresses from)
+pub fn sender_net(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            IpAddr::from(o)
+        }
+        v4 => v4,
+    }
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -30,19 +43,25 @@ pub struct Api<C> {
     /// Behind a local reverse proxy: take the client address from X-Real-IP
     pub trust_proxy: bool,
     writes: Mutex<HashMap<IpAddr, (u64, u32)>>,
+    /// Turns a sender's network into the number its mail is counted under (addresses are not kept)
+    sender_key: std::hash::RandomState,
 }
 
 impl<C> Api<C> {
     pub fn new(relay: Arc<Relay<C>>, peers: Vec<String>, trust_proxy: bool) -> Self {
-        Api { relay, peers, trust_proxy, writes: Mutex::default() }
+        Api { relay, peers, trust_proxy, writes: Mutex::default(), sender_key: Default::default() }
     }
 
-    fn allow_write(&self, headers: &HeaderMap, peer: SocketAddr, now: u64) -> bool {
-        let ip = if self.trust_proxy {
+    fn sender(&self, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+        sender_net(if self.trust_proxy {
             headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(peer.ip())
         } else {
             peer.ip()
-        };
+        })
+    }
+
+    fn allow_write(&self, headers: &HeaderMap, peer: SocketAddr, now: u64) -> bool {
+        let ip = self.sender(headers, peer);
         let mut w = self.writes.lock().unwrap_or_else(|e| e.into_inner());
         if w.len() > 50_000 {
             w.retain(|_, (start, _)| *start + 60 > now);
@@ -280,7 +299,8 @@ async fn post_mail<C: ChainView>(
     if !api.allow_write(&headers, peer, now) {
         return Err(limited());
     }
-    api.relay.post_mail(e.to, e.sealed, now)?;
+    let from = std::hash::BuildHasher::hash_one(&api.sender_key, api.sender(&headers, peer));
+    api.relay.post_mail(e.to, e.sealed, from, now)?;
     Ok(Json(json!({ "to": e.to, "kept": true })))
 }
 
