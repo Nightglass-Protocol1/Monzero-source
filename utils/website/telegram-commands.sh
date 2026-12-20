@@ -16,6 +16,7 @@ api setMyCommands '{"scope":{"type":"default"},"commands":[
   {"command":"stop","description":"Stop alerts for an address (or: all)"},
   {"command":"drop","description":"Hashrate-drop alert percent"},
   {"command":"offline","description":"Offline-worker alert minutes"},
+  {"command":"offers","description":"Live offers on the Monzero DEX"},
   {"command":"help","description":"Show commands"}]}' '' default
 
 # All group chats: info commands anyone can use.
@@ -27,6 +28,10 @@ api setMyCommands '{"scope":{"type":"all_group_chats"},"commands":[
   {"command":"pool","description":"Mining pool details"},
   {"command":"wallet","description":"Wallets and downloads"},
   {"command":"dex","description":"Atomic-swap DEX"},
+  {"command":"offers","description":"Live XMZ offers on the DEX"},
+  {"command":"sell","description":"OTC card: sell 5000 XMZ for USDT at 0.012"},
+  {"command":"buy","description":"OTC card: buy 2000 XMZ for SOL at 0.00009"},
+  {"command":"cancel","description":"Remove your OTC card"},
   {"command":"explorer","description":"Block explorer"},
   {"command":"security","description":"Report a security issue"},
   {"command":"price","description":"Price / listing status"},
@@ -46,6 +51,10 @@ api setMyCommands '{"scope":{"type":"all_chat_administrators"},"commands":[
   {"command":"modhelp","description":"Moderator command help"},
   {"command":"rules","description":"Group rules"},
   {"command":"scam","description":"Stay-safe / scam warning"},
-  {"command":"links","description":"Official Monzero links"}]}' '' admins
+  {"command":"links","description":"Official Monzero links"},
+  {"command":"offers","description":"Live XMZ offers on the DEX"},
+  {"command":"sell","description":"OTC card: sell XMZ"},
+  {"command":"buy","description":"OTC card: buy XMZ"},
+  {"command":"cancel","description":"Remove your OTC card"}]}' '' admins
 
 echo "Done. In @MonzeroOfficial, make the bot an admin with: Ban users, Delete messages, Pin messages."
