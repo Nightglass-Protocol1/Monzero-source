@@ -219,12 +219,30 @@ function tgDexNewFills(array $prints, ?array $seen, int $now, int $max = 5): arr
 
 function tgOtcEnabled(array $config, array $chat): bool { return $config['otc_board'] && tgVerifyChatMatches($config, $chat); }
 
+// The forum topic a message was posted in, or null (General, or a group without topics).
+function tgOtcThread(array $message): ?int {
+    return ($message['is_topic_message'] ?? false) === true && is_int($message['message_thread_id'] ?? null) && $message['message_thread_id'] > 0 ? $message['message_thread_id'] : null;
+}
+
+// The topic OTC cards (and fill notices) go to, set by an admin with /tradetopic; null = where asked.
+function tgOtcTopic(): ?int { $t = (int)tgMeta('otc_topic'); return $t > 0 ? $t : null; }
+
+// /tradetopic (admins, already checked): typed in a topic of the official group, makes it the OTC topic.
+function tgOtcSetTopic(array $config, array $message, string $arg): string {
+    if (!tgVerifyChatMatches($config, $message['chat'])) return 'The OTC board is in the official group only.';
+    if (strtolower(trim($arg)) === 'off') { tgMeta('otc_topic', '0'); return 'OTC cards now go where /sell or /buy is typed.'; }
+    $thread = tgOtcThread($message);
+    if ($thread === null) return 'Type /tradetopic inside the topic the OTC cards should go to (not in General).';
+    tgMeta('otc_topic', (string)$thread);
+    return '✅ OTC cards from /sell and /buy now go to this topic.' . (($config['feed_dex_fills'] ?? false) ? ' Finished DEX trades too.' : '');
+}
+
 // /sell, /buy, /cancel, /offers in a group. Returns the reply text, or null when the bot replied itself.
 function tgOtcCommand(array $config, array $message, string $command, string $arg): ?string {
     $chat = (int)$message['chat']['id'];
     $from = is_array($message['from'] ?? null) ? $message['from'] : [];
     $userId = is_int($from['id'] ?? null) ? $from['id'] : 0;
-    if ($command === '/offers') { tgOtcSendOffers($config, $chat, time()); return null; }
+    if ($command === '/offers') { tgOtcSendOffers($config, $chat, time(), tgOtcThread($message)); return null; }
     if (!tgOtcEnabled($config, $message['chat'])) return 'OTC cards are posted in the official group only: https://t.me/MonzeroOfficial';
     if ($userId <= 0 || ($from['is_bot'] ?? false) === true) return null;
     $db = tgDb();
@@ -251,7 +269,10 @@ function tgOtcCommand(array $config, array $message, string $command, string $ar
     $open->execute([$chat]);
     if (!$card && (int)$open->fetchColumn() >= TG_OTC_MAX_CARDS) return 'The board is full right now. Use /offers and the DEX directly, or try later.';
     [$text, $markup] = tgOtcCard($command === '/sell' ? 'sell' : 'buy', $order, $from, $now + TG_OTC_TTL);
-    $sent = tgApi($config, 'sendMessage', ['chat_id' => $chat, 'text' => $text, 'reply_markup' => $markup, 'disable_web_page_preview' => true]);
+    $params = ['chat_id' => $chat, 'text' => $text, 'reply_markup' => $markup, 'disable_web_page_preview' => true];
+    $topic = tgOtcTopic();
+    $sent = tgApi($config, 'sendMessage', $topic ? $params + ['message_thread_id' => $topic] : $params);
+    if ($topic && !is_int($sent['result']['message_id'] ?? null)) { $topic = null; $sent = tgApi($config, 'sendMessage', $params); }   // topic gone: General
     $id = $sent['result']['message_id'] ?? null;
     if (!is_int($id)) return 'Telegram did not take the card. Please try again.';
     if ($card) tgApi($config, 'deleteMessage', ['chat_id' => $chat, 'message_id' => (int)$card['message_id']]);
@@ -260,7 +281,8 @@ function tgOtcCommand(array $config, array $message, string $command, string $ar
         price = excluded.price, created_at = excluded.created_at, expires_at = excluded.expires_at')
         ->execute([$chat, $userId, $id, $command === '/sell' ? 'sell' : 'buy', $order['coin'], $order['xmz'], $order['price'], $now, $now + TG_OTC_TTL]);
     $tidy();
-    return null;
+    // Asked elsewhere: say where the card went
+    return $topic && $topic !== tgOtcThread($message) ? tgOtcPoster($from) . ', your card is in the Trading topic.' : null;
 }
 
 // Removes cards past their day (called from tgCheckAll).
@@ -278,7 +300,7 @@ function tgOtcExpire(array $config, int $now): int {
 }
 
 // /offers: the live offers on the relays (cached a minute so a busy group does not hammer them).
-function tgOtcSendOffers(array $config, int $chat, int $now): void {
+function tgOtcSendOffers(array $config, int $chat, int $now, ?int $thread = null): void {
     $cache = json_decode((string)tgMeta('otc_offers_cache'), true);
     if (is_array($cache) && is_string($cache['text'] ?? null) && $now - (int)($cache['at'] ?? 0) < 60) $text = $cache['text'];
     else {
@@ -289,7 +311,9 @@ function tgOtcSendOffers(array $config, int $chat, int $now): void {
         $text .= "\n\nTake an offer or post your own in your wallet; the swap settles on-chain or refunds both sides.";
         tgMeta('otc_offers_cache', json_encode(['at' => $now, 'text' => $text], JSON_UNESCAPED_UNICODE));
     }
-    tgApi($config, 'sendMessage', ['chat_id' => $chat, 'text' => $text, 'reply_markup' => tgOtcPairButtons(), 'disable_web_page_preview' => true]);
+    $params = ['chat_id' => $chat, 'text' => $text, 'reply_markup' => tgOtcPairButtons(), 'disable_web_page_preview' => true];
+    $r = tgApi($config, 'sendMessage', $thread ? $params + ['message_thread_id' => $thread] : $params);
+    if ($thread && ($r['ok'] ?? false) !== true) tgApi($config, 'sendMessage', $params);
 }
 
 // The group's admins as [['id', 'names']], cached for an hour.
@@ -353,5 +377,7 @@ function tgFeedDexFills(array $config, int $now): bool {
     $seen = json_decode((string)tgMeta('feed_dex_fills_seen'), true);
     [$text, $all] = tgDexNewFills($got['prints'], is_array($seen) ? $seen : null, $now);
     tgMeta('feed_dex_fills_seen', json_encode($all));
-    return $text !== null && tgFeedSend($config, $text);
+    // Into the OTC topic when the feed is the official group
+    $thread = $config['feed_chat'] === $config['verify_chat'] ? tgOtcTopic() : null;
+    return $text !== null && tgFeedSend($config, $text, false, false, $thread);
 }

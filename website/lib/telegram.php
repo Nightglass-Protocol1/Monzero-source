@@ -93,8 +93,11 @@ function tgApi(array $config, string $method, array $params): ?array {
     return is_array($data) ? $data : null;
 }
 
-function tgSend(array $config, int $chat, string $text): bool {
-    $r = tgApi($config, 'sendMessage', ['chat_id' => $chat, 'text' => mb_substr($text, 0, 3500), 'disable_web_page_preview' => true]);
+// $thread: the forum topic to answer in (a group with topics); a topic that is gone falls back to General.
+function tgSend(array $config, int $chat, string $text, ?int $thread = null): bool {
+    $params = ['chat_id' => $chat, 'text' => mb_substr($text, 0, 3500), 'disable_web_page_preview' => true];
+    $r = tgApi($config, 'sendMessage', $thread ? $params + ['message_thread_id' => $thread] : $params);
+    if ($thread && ($r['ok'] ?? false) !== true) $r = tgApi($config, 'sendMessage', $params);
     if (($r['ok'] ?? false) !== true && in_array($r['error_code'] ?? 0, [403, 400], true)) {
         // Blocked or deleted chat: forget it.
         tgDb()->prepare('DELETE FROM watches WHERE chat_id = ?')->execute([$chat]);
@@ -124,9 +127,11 @@ function tgMeta(string $key, ?string $value = null): ?string {
 }
 
 // Post to the public feed (community group or channel). Never includes miner addresses.
-function tgFeedSend(array $config, string $text, bool $pin = false, bool $preview = false): bool {
+function tgFeedSend(array $config, string $text, bool $pin = false, bool $preview = false, ?int $thread = null): bool {
     if (!$config['feed_chat']) return false;
-    $r = tgApi($config, 'sendMessage', ['chat_id' => $config['feed_chat'], 'text' => mb_substr($text, 0, 3800), 'disable_web_page_preview' => !$preview]);
+    $params = ['chat_id' => $config['feed_chat'], 'text' => mb_substr($text, 0, 3800), 'disable_web_page_preview' => !$preview];
+    $r = tgApi($config, 'sendMessage', $thread ? $params + ['message_thread_id' => $thread] : $params);
+    if ($thread && ($r['ok'] ?? false) !== true) $r = tgApi($config, 'sendMessage', $params);
     if (($r['ok'] ?? false) !== true) {
         tgMeta('feed_error', gmdate('Y-m-d H:i') . ' UTC: ' . mb_substr((string)($r['description'] ?? 'no answer from Telegram'), 0, 200));
         return false;
@@ -518,7 +523,8 @@ const TG_MODHELP = "Moderator commands (admins only; reply to the user's message
     . "/warn [reason] - warn; auto-mute 24h at " . TG_WARN_LIMIT . " warns\n"
     . "/unwarn - remove one warning\n"
     . "/del - delete the replied message\n"
-    . "/pin - pin the replied message\n\n"
+    . "/pin - pin the replied message\n"
+    . "/tradetopic - (in a topic) OTC cards go to this topic; /tradetopic off - back to where they are asked\n\n"
     . "Info commands anyone can use: /rules /scam /faq /mining /wallet /dex /pool /explorer /security /links /price\n"
     . "OTC (anyone): /offers /sell /buy /cancel. Free-form buy/sell posts are deleted; names that pass for staff are muted (/unmute a false alarm).";
 
@@ -598,11 +604,12 @@ function tgGroupHandle(array $config, array $message): ?string {
         return '🚩 Reported to the moderators. Thanks - never DM anyone your seed or keys.';
     }
 
-    $mod = ['/ban', '/kick', '/mute', '/unmute', '/warn', '/unwarn', '/del', '/pin', '/modhelp'];
+    $mod = ['/ban', '/kick', '/mute', '/unmute', '/warn', '/unwarn', '/del', '/pin', '/modhelp', '/tradetopic'];
     if (!in_array($command, $mod, true)) return null;                 // ignore unknown group commands
     if (!tgIsGroupAdmin($config, $chat, $fromId)) return null;        // non-admins: ignore silently
 
     if ($command === '/modhelp') return TG_MODHELP;
+    if ($command === '/tradetopic') return tgOtcSetTopic($config, $message, $arg);
 
     $reply = $message['reply_to_message'] ?? null;
     if ($command === '/del') {

@@ -49,6 +49,7 @@ api setMyCommands '{"scope":{"type":"all_chat_administrators"},"commands":[
   {"command":"del","description":"Reply: delete the message"},
   {"command":"pin","description":"Reply: pin the message"},
   {"command":"modhelp","description":"Moderator command help"},
+  {"command":"tradetopic","description":"In a topic: OTC cards go here (off: undo)"},
   {"command":"rules","description":"Group rules"},
   {"command":"scam","description":"Stay-safe / scam warning"},
   {"command":"links","description":"Official Monzero links"},

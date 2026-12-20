@@ -20,6 +20,7 @@ file_put_contents(getenv('TG_LOG'), json_encode(['m' => $method, 'p' => $body]) 
 static $admins = [1];
 $r = ['ok' => true, 'result' => true];
 if ($method === 'sendMessage') $r['result'] = ['message_id' => random_int(1000, 999999)];
+if ($method === 'sendMessage' && ($body['message_thread_id'] ?? 0) === 999) $r = ['ok' => false, 'error_code' => 400, 'description' => 'Bad Request: message thread not found'];
 if ($method === 'getChatMember') $r['result'] = ['status' => in_array($body['user_id'] ?? 0, $admins, true) ? 'administrator' : 'member'];
 if ($method === 'getChatAdministrators') $r['result'] = [['status' => 'creator', 'user' => ['id' => 1, 'first_name' => 'Nightglass', 'username' => 'nightglassdev']]];
 header('Content-Type: application/json'); echo json_encode($r);
@@ -101,6 +102,36 @@ same(str_starts_with((string)tgHandle(msg(['id' => 67, 'first_name' => 'Monzero 
 calls();
 // A caption counts as text
 same(str_contains((string)tgHandle(['message' => ['message_id' => $mid++, 'chat' => ['id' => $chatId, 'type' => 'supergroup'], 'from' => ['id' => 9, 'first_name' => 'Cy'], 'caption' => 'buying xmz 0.01 each, inbox']]), '/sell'), true, 'caption');
+calls();
+
+// Topics: an admin picks the Trading topic; cards go there from anywhere, replies stay where asked
+$inTopic = static function (array $update, int $thread): array { $update['message']['message_thread_id'] = $thread; $update['message']['is_topic_message'] = true; return $update; };
+same(tgHandle($inTopic(msg($bob, '/tradetopic'), 55)), null, 'not an admin: ignored');
+same(tgOtcTopic(), null);
+same(str_contains((string)tgHandle(msg($admin, '/tradetopic')), 'inside the topic'), true, 'General is not a topic');
+same(str_starts_with((string)tgHandle($inTopic(msg($admin, '/tradetopic'), 55)), '✅'), true);
+same(tgOtcTopic(), 55);
+calls();
+tgDb()->exec('DELETE FROM otc_cards');
+same(tgHandle(msg(['id' => 20, 'first_name' => 'Eve'], '/sell 100 XMZ for SOL at 0.0001')), 'Eve, your card is in the Trading topic.', 'asked in General');
+$c = calls();
+same($c[0]['m'] === 'sendMessage' && ($c[0]['p']['message_thread_id'] ?? null) === 55, true, 'card into the topic');
+same(tgHandle($inTopic(msg(['id' => 21, 'first_name' => 'Fay'], '/buy 100 XMZ for BNB at 0.00002'), 55)), null, 'asked in the topic: no note');
+same(calls()[0]['p']['message_thread_id'] ?? null, 55);
+tgMeta('otc_offers_cache', json_encode(['at' => time(), 'text' => 'cached board']));
+tgHandle($inTopic(msg($bob, '/offers'), 77));
+same(calls()[0]['p']['message_thread_id'] ?? null, 77, '/offers answers in its own topic');
+// The topic was deleted: the card falls back to General
+tgMeta('otc_topic', '999');
+tgHandle(msg(['id' => 22, 'first_name' => 'Gus'], '/sell 100 XMZ for ETH at 0.000001'));
+$c = calls();
+same([$c[0]['p']['message_thread_id'] ?? null, isset($c[1]['p']['message_thread_id'])], [999, false], 'retried without the topic');
+same((int)tgDb()->query('SELECT COUNT(*) FROM otc_cards WHERE user_id = 22')->fetchColumn(), 1, 'card stored');
+// tgSend (the webhook's replies) falls back the same way
+same(tgSend(tgConfig(), $chatId, 'hi', 999), true);
+same(array_map(fn($x) => $x['p']['message_thread_id'] ?? null, calls()), [999, null]);
+same(str_contains((string)tgHandle(msg($admin, '/tradetopic off')), 'where /sell or /buy is typed'), true);
+same(tgOtcTopic(), null);
 calls();
 
 // Switched off in the config: nothing is filtered
