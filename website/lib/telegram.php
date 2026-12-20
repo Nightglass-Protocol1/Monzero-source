@@ -467,7 +467,7 @@ const TG_VERIFY_TTL = 600;
 function tgVerifyChatMatches(array $config, array $chat): bool {
     $target = $config['verify_chat'];
     if (preg_match('/\A-?\d+\z/', $target)) return (string)$chat['id'] === $target;
-    return isset($chat['username']) && strcasecmp('@' . ltrim((string)$chat['username'], '@'), ltrim($target, '@')) === 0;
+    return isset($chat['username']) && strcasecmp(ltrim((string)$chat['username'], '@'), ltrim($target, '@')) === 0;
 }
 
 function tgVerifyButton(array $config, array $request): void {

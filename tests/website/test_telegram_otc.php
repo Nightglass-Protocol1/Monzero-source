@@ -68,4 +68,12 @@ same($text, "✅ Filled on the Monzero DEX\n✅ 1,000 XMZ for 0.01 SOL · 1m ago
 same(in_array('old', $seen, true) && in_array('b', $seen, true), true, 'both recorded');
 same(tgDexNewFills([$p('a', 120), $p('b', 60)], $seen, $now)[0], null, 'nothing new, nothing posted');
 
+// ---- The official group, named by @username or by id ----
+$cfg = ['verify_chat' => '@MonzeroOfficial'];
+same(tgVerifyChatMatches($cfg, ['id' => -1004347179699, 'username' => 'MonzeroOfficial']), true, 'by @username');
+same(tgVerifyChatMatches($cfg, ['id' => -1004347179699, 'username' => 'monzeroofficial']), true, 'any case');
+same(tgVerifyChatMatches($cfg, ['id' => -100111, 'username' => 'MonzeroOfficialFake']), false, 'another group');
+same(tgVerifyChatMatches($cfg, ['id' => -100111]), false, 'a private group');
+same(tgVerifyChatMatches(['verify_chat' => '-1004347179699'], ['id' => -1004347179699]), true, 'by id');
+
 echo "telegram otc: $n checks passed\n";
