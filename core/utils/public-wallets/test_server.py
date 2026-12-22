@@ -1,4 +1,5 @@
 import unittest,tempfile,pathlib,time,sqlite3,hashlib
+import server
 from server import Directory,GENESIS,message
 OTHER='F'+'1'*94
 class Profiles(unittest.TestCase):
@@ -48,4 +49,20 @@ class Profiles(unittest.TestCase):
   for _ in range(30):self.d.rate('one')
   with self.assertRaises(ValueError):self.d.rate('one')
   self.d.rate('two')
+class HandlerHttp(unittest.TestCase):
+ # The HTTP front: a non-ASCII proxy header is refused with 403 (it used to drop the connection
+ # with a traceback) and the Server header names no Python version.
+ def test_header_and_banner(self):
+  import http.server,socket,threading
+  srv=http.server.HTTPServer(('127.0.0.1',0),server.Handler);srv.proxy_token='t'*32;srv.directory=None
+  threading.Thread(target=srv.serve_forever,daemon=True).start()
+  try:
+   for value in (b'\xc3\xa9'*4,b'wrong'):
+    c=socket.create_connection(srv.server_address,timeout=5)
+    c.sendall(b'GET / HTTP/1.0\r\nX-Profile-Proxy: '+value+b'\r\n\r\n');data=b''
+    while chunk:=c.recv(4096):data+=chunk
+    c.close()
+    self.assertTrue(data.startswith(b'HTTP/1.0 403'),data[:80])
+    self.assertNotIn(b'Python',data);self.assertNotIn(b'BaseHTTP',data)
+  finally:srv.shutdown()
 if __name__=='__main__':unittest.main()

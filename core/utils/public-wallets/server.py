@@ -67,11 +67,13 @@ def native_verify(proof):
   return r.returncode==0 and r.stdout.strip()==b'true'
  except (OSError,subprocess.TimeoutExpired):return False
 class Handler(http.server.BaseHTTPRequestHandler):
+ server_version='profiles';sys_version=''  # no server/Python version banner (VDP MZ-2026-015)
  def log_message(self,*args):pass # Do not retain searched addresses or disclosure requests in access logs.
  def reply(self,status,data):
   body=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def handle_request(self):
-  if not hmac.compare_digest(self.headers.get('X-Profile-Proxy',''),self.server.proxy_token):self.reply(403,{'error':'Forbidden'});return
+  # bytes, not str: compare_digest raises on a non-ASCII str, which dropped the connection (VDP MZ-2026-014)
+  if not hmac.compare_digest(self.headers.get('X-Profile-Proxy','').encode('utf-8','surrogateescape'),self.server.proxy_token.encode()):self.reply(403,{'error':'Forbidden'});return
   try:
    self.connection.settimeout(10);self.server.directory.rate(self.headers.get('X-Profile-Client','unknown'))
    u=urlsplit(self.path)
