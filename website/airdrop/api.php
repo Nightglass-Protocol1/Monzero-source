@@ -78,6 +78,9 @@ if (!$live) out(503, ['error' => 'The airdrop is not open right now.']);
 if ($action === 'register' && $method === 'POST') {
     $b = body();
     $device = adDeviceHash(str_param($b, 'device', 32));
+    // The page always sends a 32-hex browser id (it makes one when storage is empty). Without one the
+    // one-entry-per-browser check had nothing to compare, so a scripted call could skip it (VDP MZ-02).
+    if ($device === '') out(400, ['error' => 'Reload the page and try again.']);
     $fp = adFpHash(str_param($b, 'fp', 128));
     $res = adRegister(str_param($b, 'address', 120), str_param($b, 'ref', 8), adClientHash(), $device, $fp);
     if (isset($res['error'])) out(400, ['error' => $res['error']]);

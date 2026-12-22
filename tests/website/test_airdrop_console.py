@@ -51,8 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
   # Participants: the moderator's own entry, and someone they referred.
   API=base+'/airdrop/api.php'
-  own=requests.post(API+'?action=register',json={'address':ADDR[0]}).json();ref=own['ref_code']
-  fr=requests.post(API+'?action=register',json={'address':ADDR[1],'ref':ref}).json()
+  own=requests.post(API+'?action=register',json={'address':ADDR[0],'device':'a'*32}).json();ref=own['ref_code']
+  fr=requests.post(API+'?action=register',json={'address':ADDR[1],'ref':ref,'device':'b'*32}).json()
   for t in (own['token'],fr['token']):assert requests.post(API+'?action=submit',json={'token':t,'task':'share_x','detail':'https://x.com/a/status/1'}).status_code==200
   p=moon.get(base+'/airdrop/admin.php').text;mcsrf=re.search(r'name="csrf" value="([^"]+)"',p).group(1)
   ids=[int(x) for x in re.findall(r'name="id" value="(\d+)"><input type="hidden" name="decision" value="approve"',p)];assert len(ids)==2

@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory() as tmp:
   # Sign-up: one entry per browser; a household sharing a network can each join.
   ra=reg(ADDR[0],'198.51.100.1',d1);assert ra.status_code==200,ra.text;ta=ra.json()['token']
   r=reg(ADDR[1],'203.0.113.7',d1);assert r.status_code==400 and 'Only one airdrop entry' in r.json()['error'],r.text    # same browser
+  for bad in ('','x','A'*32,None):   # no usable browser id must not skip that check (VDP MZ-02)
+   r=requests.post(API+'?action=register',json={'address':ADDR[1],**({} if bad is None else {'device':bad})},headers={'X-Real-IP':'203.0.113.8'});assert r.status_code==400 and 'Reload' in r.json()['error'],r.text
   rb=reg(ADDR[1],'198.51.100.1',d2);assert rb.status_code==200,rb.text;tb=rb.json()['token']                           # same network, another browser
   # Re-entering your own address elsewhere is fine.
   assert reg(ADDR[0],'192.0.2.50',d3).status_code==200 and not status(ta,'192.0.2.50',d3)['disqualified']

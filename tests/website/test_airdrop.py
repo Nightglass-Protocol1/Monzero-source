@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
    try:
     with socket.create_connection(('127.0.0.1',port),timeout=.2):break
    except OSError:time.sleep(.1)
-  reg=lambda a:requests.post(API+'?action=register',json={'address':a})
+  reg=lambda a:requests.post(API+'?action=register',json={'address':a,'device':secrets.token_hex(16)})
   status=lambda t:requests.post(API+'?action=status',json={'token':t}).json()['status']
   db=lambda:sqlite3.connect(private/'airdrop.sqlite')
 
