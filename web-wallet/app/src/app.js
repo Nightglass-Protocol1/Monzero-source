@@ -119,12 +119,13 @@ $("pwNext").onclick = async () => {
     } catch (e) {
       show("password"); return ($("pwError").textContent = "These recovery words are not valid: " + (e.message || e));
     }
-    $("restoreWords").value = "";
+    for (const id of ["restoreWords", "pw1", "pw2"]) $(id).value = "";   // no password left in the page
     await persist();
     return openWallet();
   }
   show("busy", "Creating your wallet…");
   wallet = await moneroTs.createWalletFull({ networkType: NET_TYPE, password: pw, server: { uri: NODE } });
+  $("pw1").value = ""; $("pw2").value = "";
   newWords = (await wallet.getSeed()).split(" ");
   showWords(newWords, $("wordList"));
   $("wroteDown").checked = false; $("wordsNext").disabled = true;
@@ -338,9 +339,13 @@ $("revealBtn").onclick = async () => {
   $("revealError").textContent = "";
   const saved = await loadWallet(NETWORK);
   try {
-    // Checking the password with the stored keys, without touching the open wallet
+    // Checking the password with the stored keys, without touching the open wallet. The stored
+    // record must also be THIS wallet: another tab of this site could have replaced it with a
+    // wallet whose password it knows, and the words shown below are the open wallet's.
     const check = await moneroTs.openWalletFull({ networkType: NET_TYPE, password: $("revealPw").value, keysData: saved.keys });
+    const same = (await check.getPrimaryAddress()) === (await wallet.getPrimaryAddress());
     await check.close(false);
+    if (!same) throw new Error("not this wallet");
   } catch { $("revealError").textContent = "Wrong password."; return; } finally { $("revealPw").value = ""; }
   showWords((await wallet.getSeed()).split(" "), $("revealList"));
   $("revealList").hidden = false;

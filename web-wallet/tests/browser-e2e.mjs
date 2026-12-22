@@ -4,7 +4,7 @@
 //   node web-wallet/tests/browser-e2e.mjs <page url> <funding wallet rpc url>
 //   node web-wallet/tests/browser-e2e.mjs <page url> --smoke mainnet|testnet   (no funds: create,
 //     network checks, sync, refusal of the other network's address, lock/unlock)
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,34 @@ const funding = async (method, params = {}) => {
   const j = await (await fetch(fundingUrl + "/json_rpc", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 0, method, params }) })).json();
   if (j.error) throw new Error(`${method}: ${j.error.message}`); return j.result;
 };
+
+// Settings > recovery words: the right password shows the open wallet's 25 words; a stored record
+// swapped for another wallet (as another tab of the site could do) is refused even with that
+// wallet's own password, because the words shown would be the open wallet's.
+async function revealChecks() {
+  const net = SMOKE ? smokeNet : "testnet";
+  const reveal = async (pw) => {
+    await js(`document.getElementById('revealList').textContent='';document.getElementById('revealError').textContent=''`);
+    await set("revealPw", pw); await click("revealBtn");
+    await waitFor(`document.querySelectorAll('#revealList li').length===25||document.getElementById('revealError').textContent.length>0`, "reveal answer", 120);
+    return { words: await js(`document.querySelectorAll('#revealList li').length`), error: await text("revealError") };
+  };
+  let r = await reveal(PASSWORD);
+  check(r.words === 25 && !r.error, "the right password shows the 25 recovery words");
+  const other = JSON.parse(execFileSync(process.execPath, ["-e", `
+    const m = require(process.env.MONERO_TS + "/dist/index.js");
+    (async () => { const w = await m.createWalletFull({ networkType: m.MoneroNetworkType.${net.toUpperCase()}, password: "someone else 42", proxyToWorker: false });
+      const [k, c] = await w.getData(); process.stdout.write(JSON.stringify([Buffer.from(k).toString("base64"), Buffer.from(c).toString("base64")])); await w.close(false); process.exit(0); })();`],
+    { env: { ...process.env, MONERO_TS: process.env.MONERO_TS || new URL("../../../web-wallet-build/monero-ts", import.meta.url).pathname }, maxBuffer: 64 << 20 }).toString());
+  await js(`(async()=>{const b=(x)=>Uint8Array.from(atob(x),(c)=>c.charCodeAt(0));
+    const db=await new Promise((ok,no)=>{const q=indexedDB.open("monzero-web-wallet",1);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});
+    await new Promise((ok,no)=>{const tx=db.transaction("wallets","readwrite");tx.objectStore("wallets").put({keys:b(${JSON.stringify(other[0])}),cache:b(${JSON.stringify(other[1])}),savedAt:Date.now()},${JSON.stringify(net)});tx.oncomplete=ok;tx.onerror=()=>no(tx.error);});
+    db.close();return true;})()`);
+  r = await reveal("someone else 42");
+  check(r.words === 0 && r.error === "Wrong password.", "a swapped-in wallet's password does not reveal the open wallet's words");
+  // put this wallet back so locking and unlocking still work
+  await js(`document.getElementById('lockBtn').click()`); await waitFor(visible("s-start"), "locked after reveal test");
+}
 
 const profile = mkdtempSync(join(tmpdir(), "mz-ww-chrome-"));
 const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
@@ -100,6 +128,7 @@ try {
     await click("goOpen"); await set("unlockPw", PASSWORD); await click("unlockBtn");
     await waitFor(visible("s-wallet"), "unlocked", 180);
     check((await text("address")) === address, "lock and unlock keep the same wallet");
+    await revealChecks();
     throw { smokeDone: true };
   }
   // Receive 3 tXMZ
