@@ -6,13 +6,14 @@ declare(strict_types=1);
 // watched addresses until /stop. Without ~/monzero-private/telegram-config.php everything is off.
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) { http_response_code(404); exit; }
 require_once __DIR__ . '/xmz-address.php';
+require_once __DIR__ . '/telegram-otc.php';
 
 const TG_MAX_PER_CHAT = 5;
 const TG_MAX_TOTAL = 5000;
 const TG_CHECK_SECONDS = 300;
 const TG_DEFAULT_DROP = 50;      // percent below the usual hashrate
 const TG_DEFAULT_OFFLINE = 20;   // minutes with no hashrate
-const TG_HELP = "Monzero pool alerts\n\n/watch ADDRESS [name] - alerts for a pool address (up to 5)\n/list - what you watch\n/stop ADDRESS or /stop all - stop alerts and delete the address\n/drop PERCENT - alert when hashrate falls this far below usual (10-90, now %d%%)\n/offline MINUTES - alert after this long with no hashrate (10-240, now %d)\n\nThe website keeps this chat ID and the addresses you watch until you /stop. Alerts are best effort; the pool's own page is authoritative.";
+const TG_HELP = "Monzero pool alerts\n\n/watch ADDRESS [name] - alerts for a pool address (up to 5)\n/list - what you watch\n/stop ADDRESS or /stop all - stop alerts and delete the address\n/drop PERCENT - alert when hashrate falls this far below usual (10-90, now %d%%)\n/offline MINUTES - alert after this long with no hashrate (10-240, now %d)\n/offers - live offers on the Monzero DEX\n\nThe website keeps this chat ID and the addresses you watch until you /stop. Alerts are best effort; the pool's own page is authoritative.";
 
 function tgPrivateDir(): string { $d = getenv('MONZERO_PRIVATE_DIR'); return is_string($d) && $d !== '' ? $d : dirname(__DIR__, 2) . '/monzero-private'; }
 
@@ -34,6 +35,12 @@ function tgConfig(): ?array {
         'feed_news_daily_max' => is_int($c['feed_news_daily_max'] ?? null) && $c['feed_news_daily_max'] >= 1 && $c['feed_news_daily_max'] <= 50 ? $c['feed_news_daily_max'] : 12,
         // Open DEX offers to the group: a summary every this many hours, only while offers are open (0 = off).
         'feed_dex_hours' => is_int($c['feed_dex_hours'] ?? null) && $c['feed_dex_hours'] >= 0 && $c['feed_dex_hours'] <= 168 ? $c['feed_dex_hours'] : 1,
+        // OTC in the official group (verify_chat): /sell and /buy cards that settle on the DEX, and the filter
+        // that removes free-form "selling XMZ, DM me" posts and mutes names that pass for staff.
+        'otc_board' => ($c['otc_board'] ?? true) === true,
+        'otc_filter' => ($c['otc_filter'] ?? true) === true,
+        // Finished DEX trades to the feed as they happen (off unless set: the hourly DEX post was turned off 2026-11-30).
+        'feed_dex_fills' => ($c['feed_dex_fills'] ?? false) === true,
         'pool_stats' => is_string($c['pool_stats'] ?? null) ? $c['pool_stats'] : 'https://pool.monzero.org/api/stats'];
 }
 
@@ -64,6 +71,10 @@ function tgDb(): PDO {
     if ($version < 3) {
         $db->exec('CREATE TABLE IF NOT EXISTS warns (chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (chat_id, user_id)); PRAGMA user_version = 3;');
     }
+    if ($version < 4) {
+        $db->exec('CREATE TABLE IF NOT EXISTS otc_cards (chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, message_id INTEGER NOT NULL, side TEXT NOT NULL, coin TEXT NOT NULL, xmz TEXT NOT NULL, price TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (chat_id, user_id));'
+            . ' CREATE TABLE IF NOT EXISTS otc_notices (chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (chat_id, user_id)); PRAGMA user_version = 4;');
+    }
     return $db;
 }
 
@@ -82,8 +93,11 @@ function tgApi(array $config, string $method, array $params): ?array {
     return is_array($data) ? $data : null;
 }
 
-function tgSend(array $config, int $chat, string $text): bool {
-    $r = tgApi($config, 'sendMessage', ['chat_id' => $chat, 'text' => mb_substr($text, 0, 3500), 'disable_web_page_preview' => true]);
+// $thread: the forum topic to answer in (a group with topics); a topic that is gone falls back to General.
+function tgSend(array $config, int $chat, string $text, ?int $thread = null): bool {
+    $params = ['chat_id' => $chat, 'text' => mb_substr($text, 0, 3500), 'disable_web_page_preview' => true];
+    $r = tgApi($config, 'sendMessage', $thread ? $params + ['message_thread_id' => $thread] : $params);
+    if ($thread && ($r['ok'] ?? false) !== true) $r = tgApi($config, 'sendMessage', $params);
     if (($r['ok'] ?? false) !== true && in_array($r['error_code'] ?? 0, [403, 400], true)) {
         // Blocked or deleted chat: forget it.
         tgDb()->prepare('DELETE FROM watches WHERE chat_id = ?')->execute([$chat]);
@@ -113,9 +127,11 @@ function tgMeta(string $key, ?string $value = null): ?string {
 }
 
 // Post to the public feed (community group or channel). Never includes miner addresses.
-function tgFeedSend(array $config, string $text, bool $pin = false, bool $preview = false): bool {
+function tgFeedSend(array $config, string $text, bool $pin = false, bool $preview = false, ?int $thread = null): bool {
     if (!$config['feed_chat']) return false;
-    $r = tgApi($config, 'sendMessage', ['chat_id' => $config['feed_chat'], 'text' => mb_substr($text, 0, 3800), 'disable_web_page_preview' => !$preview]);
+    $params = ['chat_id' => $config['feed_chat'], 'text' => mb_substr($text, 0, 3800), 'disable_web_page_preview' => !$preview];
+    $r = tgApi($config, 'sendMessage', $thread ? $params + ['message_thread_id' => $thread] : $params);
+    if ($thread && ($r['ok'] ?? false) !== true) $r = tgApi($config, 'sendMessage', $params);
     if (($r['ok'] ?? false) !== true) {
         tgMeta('feed_error', gmdate('Y-m-d H:i') . ' UTC: ' . mb_substr((string)($r['description'] ?? 'no answer from Telegram'), 0, 200));
         return false;
@@ -282,6 +298,14 @@ function tgDexAgo(int $seconds): string {
 // XMZ of the maker-signed offer. Main-network XMZ pairs only; a trade two relays both report is
 // listed once (same transaction).
 function tgDexTrades(array $prints, int $now, int $max = 5): string {
+    $trades = tgDexTradeList($prints, $now);
+    if (!$trades) return '';
+    $shown = array_slice($trades, 0, $max);
+    return (count($shown) === 1 ? "Last trade\n" : 'Last ' . count($shown) . " trades\n") . implode("\n", array_column($shown, 'line')) . "\n";
+}
+
+// The finished trades as [['at', 'tx', 'line']], newest first (see tgDexTrades).
+function tgDexTradeList(array $prints, int $now): array {
     $trades = []; $seen = [];
     foreach (array_slice($prints, 0, 5000) as $p) {
         if (!is_array($p)) continue;
@@ -297,10 +321,8 @@ function tgDexTrades(array $prints, int $now, int $max = 5): string {
         $trades[] = ['at' => $at, 'tx' => $tx,
             'line' => '✅ ' . tgDexAmount($xmz, 11, $xmz >= 100 * 10 ** 11 ? 0 : 2) . " XMZ for $coin {$pair[0]} · " . tgDexAgo(max(0, $now - $at))];
     }
-    if (!$trades) return '';
     usort($trades, static fn($a, $b) => [$b['at'], $a['tx']] <=> [$a['at'], $b['tx']]);
-    $shown = array_slice($trades, 0, $max);
-    return (count($shown) === 1 ? "Last trade\n" : 'Last ' . count($shown) . " trades\n") . implode("\n", array_column($shown, 'line')) . "\n";
+    return $trades;
 }
 
 // The summary of these open offers, or null when none is one the feed announces. Per coin, XMZ
@@ -333,27 +355,36 @@ function tgDexSummary(array $listings, int $now, int $max = 12, array $prints = 
     return $text;
 }
 
+// The open offers and the finished trades of the last 30 days from the first relay that answers
+// (['listings' => [...], 'prints' => [...]]), or null when none does. Without $listings only the trades.
+function tgDexFetch(int $now, bool $listings = true): ?array {
+    $context = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true, 'follow_location' => 0]]);
+    foreach (tgDexRelays() as $base) {
+        $data = $listings ? json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/listings?partial=1', false, $context, 0, 4194304), true) : ['listings' => []];
+        if (!is_array($data) || !is_array($data['listings'] ?? null)) continue;
+        $done = json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/prints?since=' . ($now - 30 * 86400), false, $context, 0, 4194304), true);
+        $prints = is_array($done) && is_array($done['prints'] ?? null) ? $done['prints'] : null;
+        if (!$listings && $prints === null) continue;   // only the trades were asked for: try the next relay
+        return ['listings' => $data['listings'], 'prints' => $prints ?? []];
+    }
+    return null;
+}
+
 // A summary of the open offers at most every feed_dex_hours, only while there are any, and only when
 // they changed since the last summary (the same board is never posted twice). The project's own
 // liquidity offers are left out. With nothing new, or no relay answering, nothing is posted.
 function tgFeedDex(array $config, int $now): bool {
     if (!$config['feed_chat'] || $config['feed_dex_hours'] === 0) return false;
     if ($now - (int)tgMeta('feed_dex_at') < $config['feed_dex_hours'] * 3600 - 60) return false;
-    $context = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true, 'follow_location' => 0]]);
     $text = null; $board = '';
-    foreach (tgDexRelays() as $base) {
-        $data = json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/listings?partial=1', false, $context, 0, 4194304), true);
-        if (is_array($data) && is_array($data['listings'] ?? null)) {
-            $shown = tgDexAnnounced($data['listings'], tgDexQuietMakers());
-            // Its finished trades of the last 30 days (the last five are shown); none if it does not answer
-            $done = json_decode((string)@file_get_contents(rtrim($base, '/') . '/v1/prints?since=' . ($now - 30 * 86400), false, $context, 0, 4194304), true);
-            $text = tgDexSummary($shown, $now, 12, is_array($done) && is_array($done['prints'] ?? null) ? $done['prints'] : []);
-            $ids = [];
-            foreach ($shown as $sl) if (tgDexOffer($sl['listing'], $now)) $ids[] = (string)($sl['listing']['id'] ?? '');
-            sort($ids);
-            $board = hash('sha256', implode(',', $ids));
-            break;
-        }
+    $got = tgDexFetch($now);
+    if ($got !== null) {
+        $shown = tgDexAnnounced($got['listings'], tgDexQuietMakers());
+        $text = tgDexSummary($shown, $now, 12, $got['prints']);
+        $ids = [];
+        foreach ($shown as $sl) if (tgDexOffer($sl['listing'], $now)) $ids[] = (string)($sl['listing']['id'] ?? '');
+        sort($ids);
+        $board = hash('sha256', implode(',', $ids));
     }
     if ($text === null || $board === (string)tgMeta('feed_dex_board')) return false;
     tgMeta('feed_dex_at', (string)$now);   // before sending: a failed send is not repeated within the hour
@@ -441,7 +472,7 @@ const TG_VERIFY_TTL = 600;
 function tgVerifyChatMatches(array $config, array $chat): bool {
     $target = $config['verify_chat'];
     if (preg_match('/\A-?\d+\z/', $target)) return (string)$chat['id'] === $target;
-    return isset($chat['username']) && strcasecmp('@' . ltrim((string)$chat['username'], '@'), ltrim($target, '@')) === 0;
+    return isset($chat['username']) && strcasecmp(ltrim((string)$chat['username'], '@'), ltrim($target, '@')) === 0;
 }
 
 function tgVerifyButton(array $config, array $request): void {
@@ -492,11 +523,13 @@ const TG_MODHELP = "Moderator commands (admins only; reply to the user's message
     . "/warn [reason] - warn; auto-mute 24h at " . TG_WARN_LIMIT . " warns\n"
     . "/unwarn - remove one warning\n"
     . "/del - delete the replied message\n"
-    . "/pin - pin the replied message\n\n"
-    . "Info commands anyone can use: /rules /scam /faq /mining /wallet /dex /pool /explorer /security /links /price";
+    . "/pin - pin the replied message\n"
+    . "/tradetopic - (in a topic) OTC cards go to this topic; /tradetopic off - back to where they are asked\n\n"
+    . "Info commands anyone can use: /rules /scam /faq /mining /wallet /dex /pool /explorer /security /links /price\n"
+    . "OTC (anyone): /offers /sell /buy /cancel. Free-form buy/sell posts are deleted; names that pass for staff are muted (/unmute a false alarm).";
 
 function tgInfoResponses(): array {
-    $rules = "Monzero group rules\n\n1. Be civil. No spam, no flooding, no NSFW.\n2. No price talk, pumping or shilling other coins.\n3. No scams, fake support or fake giveaways/\"airdrops\". The only official airdrop is https://monzero.org/airdrop/\n4. No referral or invite-farming links.\n5. English in the main group so mods can moderate.\n6. Admins never DM you first.\n\nFull community info: https://monzero.org/community/";
+    $rules = "Monzero group rules\n\n1. Be civil. No spam, no flooding, no NSFW.\n2. No price talk, pumping or shilling other coins.\n3. No scams, fake support or fake giveaways/\"airdrops\". The only official airdrop is https://monzero.org/airdrop/\n4. No referral or invite-farming links.\n5. English in the main group so mods can moderate.\n6. Admins never DM you first.\n7. Buying or selling XMZ: only with /sell, /buy and /offers. Trades settle on the DEX from your own wallet; never send coins to a person.\n\nFull community info: https://monzero.org/community/";
     $scam = "⚠️ Stay safe\n\n- Admins and \"support\" NEVER DM you first. Anyone who does is a scammer.\n- The ONLY official airdrop is at https://monzero.org/airdrop/ and it never asks for your seed, keys or any payment. Any other \"airdrop\" is a scam.\n- There is NO Monzero token on other chains (no ETH/BSC/SOL token).\n- Never share your 25-word seed or private keys. No one needs them.\n- Only trust links to monzero.org (and its subdomains like pool.monzero.org).\n- Report scammers to the mods with /report (reply to their message).";
     $links = "Official Monzero links\n\n- Website: https://monzero.org\n- Downloads: https://monzero.org/download/\n- Web wallet: https://wallet.monzero.org\n- Mining: https://monzero.org/mining/\n- Pool: https://pool.monzero.org\n- Explorer: https://monzero.org/explorer/\n- DEX: https://monzero.org/dex/\n- Source: https://github.com/Nightglass-Protocol1/Monzero-source\n- Telegram: https://t.me/MonzeroOfficial  X: https://x.com/MonzeroXMZ\n\nAnything not under monzero.org is unofficial.";
     return [
@@ -507,7 +540,7 @@ function tgInfoResponses(): array {
         '/mining' => "Mine XMZ with any CPU (RandomX).\nGuide: https://monzero.org/mining/\nPool: https://pool.monzero.org  (point XMRig at pool.monzero.org:3333, your XMZ address as the username).",
         '/pool' => "Monzero mining pool: https://pool.monzero.org\nXMRig: xmrig -o pool.monzero.org:3333 -u YOUR_XMZ_ADDRESS -p worker -a rx/0",
         '/wallet' => "Wallets: desktop, Android and web.\nDownloads: https://monzero.org/download/\nWeb wallet: https://wallet.monzero.org\nWrite your 25-word seed on paper and never share it.",
-        '/dex' => "Monzero DEX (atomic swaps, no custody): https://monzero.org/dex/\nStill in gated beta - swaps run in the app, both sides get paid or both refund.",
+        '/dex' => "Monzero DEX (atomic swaps, no custody): https://monzero.org/dex/\nSwaps run in your own wallet: both sides get paid or both refund.\n/offers - live offers · /sell or /buy - post an OTC card",
         '/explorer' => "Block explorer: https://monzero.org/explorer/",
         '/security' => "Report security issues privately: security@monzero.org\nDetails: https://monzero.org/security/",
         '/website' => "https://monzero.org", '/site' => "https://monzero.org",
@@ -544,8 +577,15 @@ function tgMutePerms(bool $allow): array {
 }
 
 function tgGroupHandle(array $config, array $message): ?string {
+    $chat = (int)$message['chat']['id'];
+    // Joins: a name that passes for staff is muted at the door
+    if (is_array($message['new_chat_members'] ?? null)) {
+        $notes = [];
+        foreach (array_slice($message['new_chat_members'], 0, 20) as $u) if (is_array($u) && ($n = tgOtcCheckName($config, $chat, $u)) !== null) $notes[] = $n;
+        return $notes ? implode("\n\n", $notes) : null;
+    }
     $text = trim((string)($message['text'] ?? ''));
-    if ($text === '' || $text[0] !== '/') return null;
+    if ($text === '' || $text[0] !== '/') return tgOtcModerate($config, $message);
     $chat = (int)$message['chat']['id'];
     $parts = preg_split('/\s+/', $text, 2) ?: [''];
     $command = strtolower((string)preg_replace('/@.*\z/', '', $parts[0]));
@@ -553,6 +593,7 @@ function tgGroupHandle(array $config, array $message): ?string {
     $fromId = is_int($message['from']['id'] ?? null) ? (int)$message['from']['id'] : 0;
 
     if ($command === '/help' || $command === '/start' || $command === '/commands') return TG_MODHELP;
+    if (in_array($command, ['/sell', '/buy', '/cancel', '/offers'], true)) return tgOtcCommand($config, $message, $command, $arg);
     $info = tgInfoResponses();
     if (isset($info[$command])) return $info[$command];
 
@@ -563,11 +604,12 @@ function tgGroupHandle(array $config, array $message): ?string {
         return '🚩 Reported to the moderators. Thanks - never DM anyone your seed or keys.';
     }
 
-    $mod = ['/ban', '/kick', '/mute', '/unmute', '/warn', '/unwarn', '/del', '/pin', '/modhelp'];
+    $mod = ['/ban', '/kick', '/mute', '/unmute', '/warn', '/unwarn', '/del', '/pin', '/modhelp', '/tradetopic'];
     if (!in_array($command, $mod, true)) return null;                 // ignore unknown group commands
     if (!tgIsGroupAdmin($config, $chat, $fromId)) return null;        // non-admins: ignore silently
 
     if ($command === '/modhelp') return TG_MODHELP;
+    if ($command === '/tradetopic') return tgOtcSetTopic($config, $message, $arg);
 
     $reply = $message['reply_to_message'] ?? null;
     if ($command === '/del') {
@@ -629,9 +671,11 @@ function tgHandle(array $update): ?string {
     if ($config && is_array($update['chat_join_request'] ?? null)) { tgVerifyButton($config, $update['chat_join_request']); return null; }
     if ($config && is_array($update['callback_query'] ?? null)) { tgVerifyCallback($config, $update['callback_query']); return null; }
     $message = $update['message'] ?? null;
-    if (!is_array($message) || !is_int($message['chat']['id'] ?? null) || !is_string($message['text'] ?? null)) return null;
+    if (!is_array($message) || !is_int($message['chat']['id'] ?? null)) return null;
     $chatType = $message['chat']['type'] ?? '';
+    // Groups also see captions (a photo "selling XMZ") and joins, which carry no text
     if ($chatType === 'group' || $chatType === 'supergroup') return $config ? tgGroupHandle($config, $message) : null;
+    if (!is_string($message['text'] ?? null)) return null;
     if ($chatType !== 'private') return null;
     $chat = $message['chat']['id'];
     $parts = preg_split('/\s+/', trim($message['text']), 3) ?: [''];
@@ -685,6 +729,12 @@ function tgHandle(array $update): ?string {
         case '/start':
         case '/help':
             return sprintf(TG_HELP, $settings['drop_percent'], $settings['offline_minutes']);
+        case '/offers':
+            if ($config) tgOtcSendOffers($config, $chat, time());
+            return null;
+        case '/sell':
+        case '/buy':
+            return "OTC cards are posted in the group: https://t.me/MonzeroOfficial\n\n" . TG_OTC_USAGE . "\n\nAnyone who DMs you to trade is a scammer.";
         case '/watch':
             $parsed = xmzParseAddress($parts[1] ?? '');
             if (isset($parsed['error'])) return $parsed['error'] . ' Send: /watch ADDRESS [name]';
@@ -775,6 +825,8 @@ function tgCheckAll(int $now, bool $force = false): int {
     $db->prepare("INSERT INTO meta (key, value) VALUES ('checked_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")->execute([(string)$now]);
     try { tgFeedPool($config, $now); } catch (Throwable $e) { error_log('Monzero telegram feed: ' . $e->getMessage()); }
     // The automatic DEX post (open offers + last trades) is off at the owner's request (2026-11-30); /dex still answers.
+    try { tgOtcExpire($config, $now); } catch (Throwable $e) { error_log('Monzero telegram otc: ' . $e->getMessage()); }
+    try { tgFeedDexFills($config, $now); } catch (Throwable $e) { error_log('Monzero telegram fills: ' . $e->getMessage()); }
     $pool = [];
     $sent = 0;
     $started = microtime(true);

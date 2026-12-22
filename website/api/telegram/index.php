@@ -21,7 +21,9 @@ $update = json_decode($body, true);
 if (!is_array($update)) reply(400, ['error' => 'Invalid JSON']);
 try {
     $text = tgHandle($update);
-    if ($text !== null) tgSend($config, (int)$update['message']['chat']['id'], $text);
+    // In a group with topics, answer in the topic the message came from
+    $thread = ($update['message']['is_topic_message'] ?? false) === true && is_int($update['message']['message_thread_id'] ?? null) ? $update['message']['message_thread_id'] : null;
+    if ($text !== null) tgSend($config, (int)$update['message']['chat']['id'], $text, $thread);
 } catch (Throwable $e) { error_log('Monzero telegram: ' . $e->getMessage()); }
 // Always 200 so Telegram does not retry an update we have handled (or chosen to ignore).
 reply(200, ['ok' => true]);
