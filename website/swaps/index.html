@@ -5,7 +5,7 @@
     <span class="sw-eyebrow">Monzero DEX · atomic swap</span>
     <h1>How a <span class="sw-x">XMZ</span> swap works</h1>
     <p class="sw-lede">On the Monzero DEX, two strangers trade XMZ against <strong>ETH</strong>, <strong>BNB</strong>, <strong>SOL</strong> or <strong>USDT</strong> (on Solana as an SPL token, and on BNB Chain as a BEP-20 token) without an exchange, an escrow agent or trusting each other. Each trade is an <strong>atomic swap</strong>: either both sides get paid, or both get their coins back. Nobody holds your coins in between, there is no bridge and no wrapped token: your coin waits in an open swap contract (a program on Solana), your XMZ on the Monzero chain, and the two blockchains enforce every step.</p>
-    <p class="sw-notice"><strong>Live, with small limits.</strong> The DEX is new: each trade is capped at a small amount, and the swap contract and program have not been independently audited. Bitcoin and Litecoin are not offered yet. If a trade of yours is stuck, see the <a href="/dex/recovery/">recovery guide</a>.</p>
+    <p class="sw-notice"><strong>Live, and new.</strong> Start with small amounts: the swap contract and program have not been independently audited. Bitcoin and Litecoin are not offered yet. If a trade of yours is stuck, see the <a href="/dex/recovery/">recovery guide</a>.</p>
   </div>
 
   <section aria-labelledby="cast-h">
@@ -243,7 +243,7 @@
           <tr><td>Safety margins</td><td>The seller locks XMZ only if the coin lock matches every agreed term and at least 1 h is left before timeout 1. The buyer refunds early on a wrong amount, or if no confirmed XMZ lock exists 30 min before timeout 1, and never marks ready that late. No claim in the last 30 min before timeout 2. No claim or refund on an unread contract stage.</td></tr>
           <tr><td>Offers and relays</td><td>Signed offers (at most 24 h long) on the open relays, copied between relays and checked again by signature. Takes and answers travel as sealed relay mail (X25519, ChaCha20-Poly1305). Completed trades shown on the chart are checked on chain by the relays.</td></tr>
           <tr><td>Partial fills</td><td>An offer may set a minimum (at least 1 XMZ). A take names its amount: at least the minimum, leaving nothing or at least the minimum. The coin side is rounded in the maker's favour; the rest is reposted as a new offer at the same price.</td></tr>
-          <tr><td>Limits</td><td>Owner-signed control documents per network, published at <code>monzero.org/dex/control/</code> and checked by the wallet against a pinned key. They set the per-trade limits and can pause new trades; trades already started always finish or refund.</td></tr>
+          <tr><td>Limits</td><td>Owner-signed control documents per network, published at <code>monzero.org/dex/control/</code> and checked by the wallet against a pinned key. They can pause new trades and set limits (no fixed per-trade limit since 25 November 2026); trades already started always finish or refund.</td></tr>
         </tbody>
       </table>
     </div>
