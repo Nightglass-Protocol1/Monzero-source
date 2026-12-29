@@ -22,3 +22,22 @@
 .games .small { font-size: .9rem; }
 .games-note { margin-top: 24px; }
 @media (max-width: 760px) { .game-card { grid-template-columns: 1fr; } }
+.game-card + .game-card { margin-top: 20px; }
+/* A game that is not open: greyed out, nothing to click. */
+.game-card.closed { background: transparent; border-style: dashed; }
+.game-card.closed .game-shot img { filter: grayscale(1) brightness(.4); }
+.game-card.closed .game-body, .game-card.closed h2 { color: var(--muted); }
+.games .tag.closed { background: rgba(255, 255, 255, .07); color: var(--muted); }
+/* The arcade: games that run on this site. */
+.arcade-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px 20px; margin-bottom: 20px; }
+.arcade-list h2 { font-size: 1.6rem; margin: 8px 0 6px; }
+.arcade-list p { margin: 6px 0 0; }
+.arcade-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+.arcade-tile { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); color: var(--text); text-decoration: none; transition: border-color .15s, transform .15s; }
+.arcade-tile:hover, .arcade-tile:focus-visible { border-color: var(--accent); transform: translateY(-2px); }
+.arcade-tile img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 5; object-fit: cover; object-position: center 62%; }
+.arcade-name { font-family: var(--display); font-weight: 700; font-size: 1.08rem; padding: 10px 12px 0; }
+.arcade-desc { color: var(--muted); font-size: .88rem; line-height: 1.4; padding: 3px 12px 0; flex: 1; }
+.arcade-go { margin: 10px 12px 12px; padding: 7px 0; border-radius: 7px; background: var(--accent); color: var(--bg); font-weight: 700; text-align: center; }
+@media (max-width: 760px) { .arcade-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (prefers-reduced-motion: reduce) { .arcade-tile { transition: none; } .arcade-tile:hover, .arcade-tile:focus-visible { transform: none; } }

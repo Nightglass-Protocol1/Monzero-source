@@ -1,0 +1,39 @@
+/* Monzero Arcade: the game pages under /games/. */
+.arcade .crumb { margin: 0 0 10px; font-size: .9rem; color: var(--muted); }
+.arcade .crumb a { color: var(--accent); text-decoration: none; }
+.arcade .crumb a:hover { text-decoration: underline; }
+.arcade h1 { margin-bottom: 4px; }
+.arcade .lead { margin-bottom: 16px; }
+.arcade-stage { display: flex; justify-content: center; }
+/* The game keeps its 2:3 shape and never grows taller than the window, so nothing is cut off. */
+#arcade-canvas { display: block; width: min(100%, 460px); width: min(100%, 460px, max(250px, calc((100vh - 110px) * 2 / 3))); width: min(100%, 460px, max(250px, calc((100dvh - 110px) * 2 / 3))); height: auto; aspect-ratio: 2 / 3; background: #041015; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; scroll-margin: 12px; }
+#arcade-canvas.is-playing { touch-action: none; }
+.arcade-playing #mz-theme { display: none; }
+#arcade-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.arcade-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 12px 0 0; }
+.arcade-bar button { font: inherit; font-weight: 600; font-size: .92rem; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
+.arcade-bar button:hover:not(:disabled) { border-color: var(--accent); }
+.arcade-bar button:disabled { opacity: .45; cursor: default; }
+.arcade-bar button[hidden] { display: none; }
+.arcade-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.arcade-info { display: grid; gap: 16px; margin-top: 24px; align-content: start; }
+.arcade-info > p { margin: 0; }
+.arcade-info section { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 18px; }
+.arcade-info h2 { font-size: 1.15rem; margin: 0 0 8px; }
+.arcade-info ul { margin: 0; padding-left: 20px; }
+.arcade-info li { margin: 5px 0; }
+.arcade-info kbd { font-family: var(--mono); font-size: .85em; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--input); }
+.arcade-more a { display: block; padding: 7px 0; color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line); }
+.arcade-more a:last-child { border-bottom: 0; }
+.arcade-more a strong { color: var(--accent); }
+.arcade-more a:hover strong { text-decoration: underline; }
+@media (max-width: 899px) { .games.arcade { padding-top: 18px; } }
+/* Wide screens: the game on the left right under the menu, everything to read beside it. */
+@media (min-width: 900px) {
+  .arcade-layout { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto 1fr; grid-template-areas: "play head" "play info"; column-gap: 36px; align-items: start; }
+  .arcade-head { grid-area: head; }
+  .arcade-play { grid-area: play; }
+  .arcade-info { grid-area: info; margin-top: 4px; }
+  #arcade-canvas { width: min(460px, max(280px, calc((100vh - 200px) * 2 / 3))); width: min(460px, max(280px, calc((100dvh - 200px) * 2 / 3))); }
+  .games.arcade { padding-top: 24px; }
+}
