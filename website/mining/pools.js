@@ -1,47 +1,58 @@
-// Mining page: when Monzero runs more than one pool, show them all with whether each answers,
-// and one XMRig command that names them all (XMRig mines on the first that answers). The pools
-// come from /api/v1/mining/official-pools/, which reads each pool's own figures once a minute.
-// With one pool, or when the list cannot be read, the page stays as it is written.
+// Mining page: the Monzero pools that are running, their figures added up, and one XMRig command
+// that names them all (XMRig mines on the first that answers). From /api/v1/mining/official-pools/,
+// which reads each pool's own figures once a minute. When that cannot be read the page stays as written.
 (function () {
   "use strict";
   var box = document.getElementById("pool-choice");
   if (!box || !window.fetch) return;
   function el(tag, text, cls) { var e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
-  function rate(h) { return h >= 1e6 ? (h / 1e6).toFixed(2) + " MH/s" : h >= 1e3 ? (h / 1e3).toFixed(2) + " kH/s" : Math.round(h) + " H/s"; }
+  function rate(h) { return h >= 1e6 ? (h / 1e6).toFixed(2) + " MH/s" : h >= 1e3 ? (h / 1e3).toFixed(1) + " kH/s" : Math.round(h) + " H/s"; }
+  function count(n, one, many) { return n.toLocaleString("en-GB") + " " + (n === 1 ? one : many); }
   function command(pools, kind) {
-    var parts = ["xmrig -a rx/0"];
-    pools.forEach(function (p) {
-      var port = p.online && p.ports && p.ports[kind] && p.ports[kind][0] ? p.ports[kind][0] : (kind === "solo" ? 4444 : 3333);
-      parts.push("-o " + p.host + ":" + port + " -u YOUR_MONZERO_ADDRESS -p rig1");
-    });
-    return parts.join(" ");
+    return ["xmrig -a rx/0"].concat(pools.map(function (p) {
+      var port = p.ports && p.ports[kind] && p.ports[kind][0] ? p.ports[kind][0] : (kind === "solo" ? 4444 : 3333);
+      return "-o " + p.host + ":" + port + " -u YOUR_MONZERO_ADDRESS -p rig1";
+    })).join(" ");
   }
-  fetch("/api/v1/mining/official-pools/", { credentials: "omit" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (reply) {
-    var pools = reply && reply.data && Array.isArray(reply.data.pools) ? reply.data.pools : (reply && Array.isArray(reply.pools) ? reply.pools : []);
-    pools = pools.filter(function (p) { return p && /^pool[0-9]{0,2}\.monzero\.org$/.test(p.host); });
-    if (pools.length < 2) return;
-    // Pools that answer first, so the command starts with one that works right now
-    var order = pools.filter(function (p) { return p.online; }).concat(pools.filter(function (p) { return !p.online; }));
+  function show(data) {
+    var pools = data && Array.isArray(data.pools) ? data.pools.filter(function (p) { return p && /^pool[0-9]{0,2}\.monzero\.org$/.test(p.host); }) : [];
+    var all = data && data.combined;
+    if (!all || !all.online) return;
     box.textContent = "";
-    box.appendChild(el("h3", "More than one pool"));
-    box.appendChild(el("p", "Monzero runs " + pools.length + " pools on separate servers, with the same rules. Each pool counts and pays what is mined on it. Name them all and your rig keeps earning when one is down: XMRig mines on the first pool that answers and moves on when it stops answering."));
-    var list = el("ul");
+    var totals = el("dl", "", "pool-totals");
+    [["Hashrate", rate(all.hashrate)], ["Miners", all.miners.toLocaleString("en-GB")], ["Workers", all.workers.toLocaleString("en-GB")],
+     ["Blocks found", all.blocks_found.toLocaleString("en-GB")]].forEach(function (row) {
+      var d = el("div"); d.appendChild(el("dt", row[0])); d.appendChild(el("dd", row[1])); totals.appendChild(d);
+    });
+    if (pools.length > 1) box.appendChild(el("p", "Monzero runs " + pools.length + " pools on separate servers. All together" + (all.complete ? "" : " (those answering right now)") + ":"));
+    box.appendChild(totals);
+    var list = el("ul", "", "pool-list");
     pools.forEach(function (p) {
       var li = el("li"), a = el("a", p.host);
       a.href = "https://" + p.host + "/";
-      li.appendChild(el("strong", p.name + ": "));
+      li.appendChild(el("strong", p.name + " · "));
       li.appendChild(a);
-      li.appendChild(document.createTextNode(p.online
-        ? " · answering · " + p.miners + (p.miners === 1 ? " miner" : " miners") + " · " + rate(p.hashrate || 0) + (p.payments_enabled ? "" : " · payouts not switched on yet")
-        : " · not answering right now"));
+      li.appendChild(el("span", !p.online ? "Not answering right now" :
+        rate(p.hashrate || 0) + " · " + count(p.miners || 0, "miner", "miners") + " · " + count(p.blocks_found || 0, "block found", "blocks found") +
+        (p.payments_enabled ? "" : " · new: payouts are not switched on yet; what you mine is counted and paid once they are")));
       list.appendChild(li);
     });
     box.appendChild(list);
-    box.appendChild(el("p", "Pool mining, with the others as backups:"));
-    var shared = el("p"); shared.appendChild(el("code", command(order, "shared"))); box.appendChild(shared);
-    box.appendChild(el("p", "Solo mining, the same way:"));
-    var solo = el("p"); solo.appendChild(el("code", command(order, "solo"))); box.appendChild(solo);
-    box.appendChild(el("p", "To see what you have earned, open the page of the pool you mined on."));
+    // Only pools known to pay go into the command. The first pool stays in it when it is down
+    var paying = pools.filter(function (p) { return p.online && p.payments_enabled; })
+      .concat(pools.filter(function (p) { return !p.online && p.host === "pool.monzero.org"; }));
+    if (paying.length > 1) {
+      box.appendChild(el("p", "Name them all and your rig keeps earning when one is down: XMRig mines on the first that answers. Each pool counts and pays what is mined on it."));
+      [["Pool mining, with the others as backups:", "shared"], ["Solo mining, the same way:", "solo"]].forEach(function (c) {
+        box.appendChild(el("p", c[0])); var line = el("p"); line.appendChild(el("code", command(paying, c[1]))); box.appendChild(line);
+      });
+    }
     box.hidden = false;
-  }).catch(function () {});
+  }
+  function load() {
+    fetch("/api/v1/mining/official-pools/", { credentials: "omit" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (reply) { show(reply && reply.data); }).catch(function () {});
+  }
+  load();
+  setInterval(function () { if (!document.hidden) load(); }, 60000);
 })();

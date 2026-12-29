@@ -1,0 +1,9 @@
+.pool-choice { margin: 1rem 0 1.5rem; }
+.pool-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: .75rem 1.25rem; margin: 0 0 1rem; }
+.pool-totals dt { font-size: .8rem; opacity: .75; }
+.pool-totals dd { margin: 0; font-size: 1.3rem; font-weight: 600; }
+.pool-list { list-style: none; margin: 0 0 1rem; padding: 0; }
+.pool-list li { padding: .75rem 0; border-top: 1px solid var(--line); }
+.pool-list li:last-child { border-bottom: 1px solid var(--line); }
+.pool-list span { display: block; font-size: .9rem; opacity: .85; }
+.pool-choice code { overflow-wrap: anywhere; }

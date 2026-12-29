@@ -15,6 +15,37 @@ function poolLookupShape(mixed $value): bool {
     return is_string($value) && in_array(strlen($value),[95,106],true)
         && preg_match('/\A[1-9A-HJ-NP-Za-km-z]+\z/D',$value)===1;
 }
+const POOL_HOSTS = ['pool.monzero.org' => 'Pool 1', 'pool2.monzero.org' => 'Pool 2', 'pool3.monzero.org' => 'Pool 3'];
+// One view over every pool the address may have mined on. $views: host => poolMinerView, or null
+// for a pool that did not answer. Same fields as a single pool's view, plus "pools" (each pool's
+// part) and "complete" (false: a pool is missing from the sums).
+function poolCombinedView(array $views, array $poolRates): array {
+    $up=array_filter($views); if(!$up)throw new UnexpectedValueException('No pool answered');
+    $sum=static function(string $key) use ($up): int|float|null {
+        $values=array_column($up,$key); return in_array(null,$values,true)||count($values)!==count($up)?null:array_sum($values); };
+    $atomic=static function(string $key) use ($up): ?string {
+        $total=gmp_init(0);
+        foreach($up as $v){if(!is_string($v[$key] ?? null))return null;$total=gmp_add($total,$v[$key]);}
+        return poolAtomic(gmp_strval($total)); };
+    $workers=[];$payments=[];$pools=[];
+    foreach($views as $host=>$v){
+        $pools[]=['name'=>POOL_HOSTS[$host],'host'=>$host,'online'=>$v!==null]+($v===null?[]:
+            ['hashrate_hps'=>$v['hashrate_hps'],'active_workers'=>$v['active_workers'],'pending_atomic'=>$v['pending_atomic'],'paid_atomic'=>$v['paid_atomic']]);
+        if($v===null)continue;
+        if($v['workers']===null)$workers=null;
+        elseif($workers!==null)foreach($v['workers'] as $w)$workers[]=['name'=>'Worker connection '.(count($workers)+1),'pool'=>POOL_HOSTS[$host]]+$w;
+        if($v['payments']===null)$payments=null;
+        elseif($payments!==null)foreach($v['payments'] as $p)$payments[]=$p+['pool'=>POOL_HOSTS[$host]];
+    }
+    if($payments!==null){usort($payments,static fn($a,$b)=>$b['timestamp']<=>$a['timestamp']);$payments=array_slice($payments,0,50);}
+    $rate=$sum('hashrate_hps');
+    $rates=array_intersect_key($poolRates,$up);$total=in_array(null,$rates,true)||count($rates)!==count($up)?null:array_sum($rates);
+    return ['hashrate_hps'=>$rate,'pool_hashrate_hps'=>$total,
+        'pool_share_percent'=>$rate!==null&&$total!==null&&$total>0&&$rate<=$total?$rate/$total*100:null,
+        'pending_atomic'=>$atomic('pending_atomic'),'paid_atomic'=>$atomic('paid_atomic'),
+        'workers'=>$workers,'active_workers'=>$workers===null?null:count($workers),'payments'=>$payments,
+        'complete'=>count($up)===count($views),'pools'=>$pools]+reset($up);
+}
 function poolMinerView(array $miner, array $stats, string $address, int $observedAt, ?string $workerKey=null): array {
     if (isset($miner['error']) || ($miner['address'] ?? null)!==$address) throw new UnexpectedValueException('Unmatched miner response');
     if (($stats['config']['coin'] ?? null)!=='monzero' || ($stats['config']['coinUnits'] ?? null)!==100000000000)
@@ -28,6 +59,7 @@ function poolMinerView(array $miner, array $stats, string $address, int $observe
         foreach($miner['workers'] as $worker) {
             if (!is_array($worker) || !is_string($worker['name'] ?? null) || strlen($worker['name'])>256)
                 throw new UnexpectedValueException('Invalid worker');
+            if (($worker['online'] ?? true)===false) continue;   // the pool also lists rigs seen earlier
             $workers[]=['label_id'=>$workerKey===null?null:hash_hmac('sha256',$address."\0".$worker['name'],$workerKey),'name'=>'Worker connection '.(count($workers)+1),'share_difficulty'=>poolNonnegative($worker['difficulty'] ?? null)];
         }
     }

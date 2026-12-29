@@ -8,7 +8,6 @@ v1Begin(60);
 try { $o = v1Pools(); }
 catch (Throwable $e) { v1Unavailable(); }
 $pools = $o['value']['pools'];
-$online = array_values(array_filter($pools, static fn(array $p): bool => $p['online']));
-v1Reply(['pools' => $pools, 'online' => count($online),
-    'note' => 'Each pool is complete in itself: what is mined on a pool is counted and paid by that pool. A miner can name them all, and mines on the first one that answers.'],
+v1Reply(['pools' => $pools, 'online' => $o['value']['combined']['online'], 'combined' => $o['value']['combined'],
+    'note' => 'Each pool is complete in itself: what is mined on a pool is counted and paid by that pool. "combined" adds up the pools that answer; a miner connected to two pools counts on both.'],
     $o['observed_at'], 'each pool\'s own /api/stats');

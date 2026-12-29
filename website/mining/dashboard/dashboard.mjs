@@ -28,12 +28,19 @@ async function lookup(value) {
     if(id!==generation)return;
     if(!response.ok || data.schema!=='monzero-pool-miner-view-v1')throw new Error(response.status===429?'Lookup limit reached. Try again in one minute.':response.status===503?'The pool lookup is busy right now. Try again in a few seconds.':response.status===400?'Enter a public XMZ mining address. Do not enter keys or seed words.':'Pool observation unavailable. Try again later.');
     if(!Number.isSafeInteger(data.observed_at)||data.observed_at<=0)throw new Error('Pool timestamp unavailable.');
-    if(collect.checked){const next=appendObservation(samples,data,historyGap);const skipped=next===samples;if(!skipped)historyGap=false;samples=next;renderHistory();if(skipped)historyStatus.textContent=`${samples.length} observations retained. Duplicate or earlier response time skipped.`;}
-    checkAlerts(data,monitorEpoch);
-    status.textContent=`Pool response retrieved ${new Date(data.observed_at*1000).toLocaleString()}. This is a dated snapshot, not a live guarantee.`;
+    // A pool that is not answering is missing from the sums: such a reading would look like a drop
+    const steady=data.complete===false?null:data;
+    if(collect.checked&&!steady){historyGap=true;historyStatus.textContent=`${samples.length} observations retained. A pool did not answer, so this one was left out.`;}
+    if(collect.checked&&steady){const next=appendObservation(samples,data,historyGap);const skipped=next===samples;if(!skipped)historyGap=false;samples=next;renderHistory();if(skipped)historyStatus.textContent=`${samples.length} observations retained. Duplicate or earlier response time skipped.`;}
+    if(steady)checkAlerts(data,monitorEpoch);else if(alertMonitor)alertState.textContent='A pool did not answer, so this reading was not used for alerts.';
+    status.textContent=`Pool response retrieved ${new Date(data.observed_at*1000).toLocaleString()}. This is a dated snapshot, not a live guarantee.${steady?'':' '+data.pools.filter(p=>!p.online).map(p=>p.name).join(' and ')+' did not answer: what you have there is missing from these figures.'}`;
     const rows=[['Estimated ten-minute hashrate (H/s)',format(data.hashrate_hps)],['Connected workers',format(data.active_workers)],
-      ['Pool contribution (%)',format(data.pool_share_percent)],['Pending pool rewards',atomic(data.pending_atomic)],['Total reported paid',atomic(data.paid_atomic)]];
+      ['Share of the pools’ hashrate (%)',format(data.pool_share_percent)],['Pending pool rewards',atomic(data.pending_atomic)],['Total reported paid',atomic(data.paid_atomic)]];
     for(const [name,value] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=value;results.append(dt,dd);}
+    if(Array.isArray(data.pools)&&data.pools.length>1)for(const pool of data.pools){
+      const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=`On ${pool.name} (${pool.host})`;
+      dd.textContent=pool.online?`${format(pool.hashrate_hps)} H/s · ${atomic(pool.pending_atomic)} pending · ${atomic(pool.paid_atomic)} paid`:'Not answering';results.append(dt,dd);
+    }
     if(Array.isArray(data.workers)) {
       currentWorkers=data.workers;renderWorkers();if(data.worker_labels_available===false)labelStatus.textContent='Worker labels are unavailable until the website configures stable identifiers.';
       document.querySelector('#worker-state').textContent=data.workers.length?'Connection numbers apply only to this snapshot. Raw worker names are hidden because they may contain identifying login information. Individual hashrate and uptime are unavailable.':'No currently connected workers reported.';
@@ -43,7 +50,7 @@ async function lookup(value) {
         if(!/^[0-9a-f]{64}$/.test(payment.txid))continue;
         const li=document.createElement('li'),link=document.createElement('a');
         link.href=`../../explorer/#/tx/${payment.txid}`;link.textContent=payment.txid;
-        li.append(`${atomic(payment.amount_atomic)} · pool payment recorded ${new Date(payment.timestamp*1000).toLocaleString()} · `,link);payments.append(li);
+        li.append(`${atomic(payment.amount_atomic)} · ${/^Pool \d$/.test(payment.pool)?payment.pool:'pool'} payment recorded ${new Date(payment.timestamp*1000).toLocaleString()} · `,link);payments.append(li);
       }
       if(!data.payments.length){const li=document.createElement('li');li.textContent='No sent payments returned by the pool.';payments.append(li);}
     } else {const li=document.createElement('li');li.textContent='Payment history unavailable.';payments.append(li);}
@@ -88,7 +95,7 @@ function renderHistory(){
 function renderWorkers(){
  workers.replaceChildren();
  for(const worker of currentWorkers){
-  const li=document.createElement('li'),name=document.createElement('span');name.textContent=worker.name;li.append(name);
+  const li=document.createElement('li'),name=document.createElement('span');name.textContent=worker.name+(/^Pool \d$/.test(worker.pool)?` (${worker.pool})`:'');li.append(name);
   if(typeof worker.label_id==='string'&&/^[0-9a-f]{64}$/.test(worker.label_id)){
    const form=document.createElement('form'),label=document.createElement('label'),input=document.createElement('input'),button=document.createElement('button');
    label.append('Your label for '+worker.name);input.value=labels[worker.label_id]||'';input.maxLength=60;input.autocomplete='off';label.append(input);button.type='submit';button.textContent='Apply label';form.append(label,button);
