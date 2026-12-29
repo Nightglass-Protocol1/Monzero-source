@@ -11,6 +11,24 @@ Options -Indexes
   RewriteRule ^ - [F]
   RewriteCond %{SERVER_PORT} !=443
   RewriteRule ^ https://monzero.org%{REQUEST_URI} [R=301,L,NE]
+  # One address for search engines: www.monzero.org pages move to monzero.org. Only page loads are
+  # redirected; a form or API POST to the www name is left alone.
+  RewriteCond %{HTTP_HOST} ^www\.monzero\.org(:[0-9]+)?$ [NC]
+  RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+  RewriteRule ^ https://monzero.org%{REQUEST_URI} [R=301,L,NE]
+</IfModule>
+
+# Send styles, scripts and data compressed (pages already are). Does nothing where the server
+# lacks these modules.
+<IfModule mod_deflate.c>
+  <IfModule mod_filter.c>
+    # Not the files browsers re-check on every visit (modules and catalog.json): compressing them
+    # would turn their short "not changed" answers into full downloads.
+    <IfModule mod_setenvif.c>
+      SetEnvIfNoCase Request_URI "(\.mjs|/catalog\.json)$" no-gzip
+    </IfModule>
+    AddOutputFilterByType DEFLATE text/css text/javascript application/javascript application/json application/xml text/xml image/svg+xml text/plain text/markdown
+  </IfModule>
 </IfModule>
 
 <IfModule mod_headers.c>
@@ -49,7 +67,7 @@ Options -Indexes
   Header always set Strict-Transport-Security "max-age=86400"
 </IfModule>
 
-<FilesMatch "\.(?:css|js|png|ico|svg|sha256)$">
+<FilesMatch "\.(?:css|js|png|ico|svg|sha256|webp|jpe?g|woff2)$">
   <IfModule mod_expires.c>
     ExpiresActive On
     ExpiresDefault "access plus 7 days"

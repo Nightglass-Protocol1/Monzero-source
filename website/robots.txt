@@ -1,6 +1,9 @@
 User-agent: *
 Disallow: /admin/
 Disallow: /api/
-Allow: /api/v1/supply/
+Allow: /api/v1/
+Allow: /api/status/
+Allow: /api/node-info/
+Allow: /api/miner-stats/
 
 Sitemap: https://monzero.org/sitemap.xml
