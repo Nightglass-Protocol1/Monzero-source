@@ -389,6 +389,75 @@ function v1PoolBlocks(): array {
     return ['blocks' => $blocks, 'hashrate' => $shared === null ? null : $shared + ($solo ?? 0.0)];
 }
 
+// --- The Monzero pools. There can be several, on different servers, each complete in itself
+// (own node, wallet, balances and payouts), so that one being down leaves the others mining.
+// Every pool's settings list all of them (config.pools in its /api/stats). Only names of the form
+// poolN.monzero.org are followed, so nothing a pool says can send this server anywhere else.
+const V1_POOL_HOSTS = '/\Apool[0-9]{0,2}\.monzero\.org\z/';
+const V1_POOL_FIRST = 'pool.monzero.org';
+
+function v1PoolListFrom(?array $stats): ?array {
+    $listed = $stats['config']['pools'] ?? null;
+    if (!is_array($listed)) return null;
+    $pools = [];
+    foreach ($listed as $p) {
+        $host = is_array($p) ? ($p['host'] ?? null) : null;
+        if (!is_string($host) || preg_match(V1_POOL_HOSTS, $host) !== 1 || isset($pools[$host])) continue;
+        $name = $p['name'] ?? null;
+        $pools[$host] = ['name' => is_string($name) && preg_match('/\A[A-Za-z0-9][A-Za-z0-9 ._()-]{0,39}\z/', $name) === 1 ? $name : $host, 'host' => $host];
+        if (count($pools) >= 8) break;
+    }
+    return count($pools) >= 2 && isset($pools[V1_POOL_FIRST]) ? array_values($pools) : null;
+}
+
+// One pool's state as its own /api/stats gives it (null: it did not answer)
+function v1PoolState(array $pool, ?array $s): array {
+    $num = static fn($v): ?float => is_int($v) || is_float($v) ? max(0.0, (float)$v) : null;
+    $int = static fn($v): ?int => is_int($v) && $v >= 0 ? $v : null;
+    $state = ['name' => $pool['name'], 'host' => $pool['host'], 'url' => 'https://' . $pool['host'] . '/', 'online' => false];
+    if (!is_array($s) || !is_array($s['pool'] ?? null) || !is_array($s['config'] ?? null)) return $state;
+    $solo = ($s['solo']['enabled'] ?? false) === true ? $s['solo'] : [];
+    $ports = ['shared' => [], 'solo' => []];
+    foreach (is_array($s['config']['ports'] ?? null) ? $s['config']['ports'] : [] as $p) {
+        if (!is_array($p) || !is_int($p['port'] ?? null) || $p['port'] < 1 || $p['port'] > 65535) continue;
+        $ports[($p['solo'] ?? false) === true ? 'solo' : 'shared'][] = $p['port'];
+    }
+    $last = $int($s['pool']['lastBlockFound'] ?? null);
+    return ['online' => true,
+        'miners' => ($int($s['pool']['miners'] ?? null) ?? 0) + ($int($solo['miners'] ?? null) ?? 0),
+        'workers' => ($int($s['pool']['workers'] ?? null) ?? 0) + ($int($solo['workers'] ?? null) ?? 0),
+        'hashrate' => round(($num($s['pool']['hashrate'] ?? null) ?? 0.0) + ($num($solo['hashrate'] ?? null) ?? 0.0), 2),
+        'height' => $int($s['network']['height'] ?? null),
+        'last_block_at' => $last ? intdiv($last, 1000) : null,
+        'fee_percent' => $num($s['config']['fee'] ?? null),
+        'payments_enabled' => ($s['config']['paymentsEnabled'] ?? null) === true,
+        'ports' => $ports] + $state;
+}
+
+function v1PoolsObserve(): array {
+    // The list as last seen is kept, so that the first pool being down (the very moment the
+    // others matter) still shows them; any pool that answers can give the list.
+    $path = v1StateDirectory() . '/pool-list.json';
+    $saved = json_decode((string)@file_get_contents($path), true);
+    $known = is_array($saved) ? array_values(array_filter($saved, static fn($p) => is_array($p) && is_string($p['host'] ?? null)
+        && preg_match(V1_POOL_HOSTS, $p['host']) === 1 && is_string($p['name'] ?? null))) : [];
+    if (!$known) $known = [['name' => 'Monzero pool', 'host' => V1_POOL_FIRST]];
+    $answers = []; $list = null;
+    foreach (array_slice($known, 0, 8) as $p) {
+        $answers[$p['host']] = v1PoolGet('https://' . $p['host'] . '/api/stats');
+        if ($list === null) $list = v1PoolListFrom($answers[$p['host']]);
+    }
+    if ($list !== null) @file_put_contents($path, json_encode($list), LOCK_EX);
+    elseif (is_array($answers[V1_POOL_FIRST] ?? null)) { $list = [['name' => 'Monzero pool', 'host' => V1_POOL_FIRST]]; @unlink($path); }   // the first pool answers and lists no others
+    else $list = $known;
+    $pools = [];
+    foreach ($list as $p)
+        $pools[] = v1PoolState($p, array_key_exists($p['host'], $answers) ? $answers[$p['host']] : v1PoolGet('https://' . $p['host'] . '/api/stats'));
+    return ['pools' => $pools];
+}
+
+function v1Pools(): array { return v1Cached('official-pools', 60, 'v1PoolsObserve'); }
+
 function v1SoloMining(): array {
     // Its own cache file name (the first one could not be opened on the live server); if the
     // cache still cannot be used, the window is computed for this request alone

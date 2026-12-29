@@ -100,6 +100,33 @@ function statusChecks(int $now): array {
             'detail' => 'Height ' . number_format($poolHeight) . ($behind > 3 ? ", $behind blocks from the public node" : '') . ($miners !== null ? ", $miners miners" : '')];
     }
 
+    // Further pools (each a complete pool on its own server). The pools list each other in
+    // config.pools; the list as last seen is kept, so the first pool being down does not hide
+    // the others. Only names of the form poolN.monzero.org are asked.
+    $listFile = $private . '/pool-list.json';
+    $hostOk = static fn($h): bool => is_string($h) && preg_match('/\Apool[0-9]{1,2}\.monzero\.org\z/', $h) === 1;
+    $others = [];
+    if (is_array($pool['config']['pools'] ?? null)) {
+        foreach ($pool['config']['pools'] as $p) if (is_array($p) && $hostOk($p['host'] ?? null) && count($others) < 7) $others[$p['host']] = true;
+        @file_put_contents($listFile, json_encode(array_keys($others)), LOCK_EX);
+    } elseif ($poolHeight === null) {
+        foreach ((array)statusReadJson($listFile) as $h) if ($hostOk($h) && count($others) < 7) $others[$h] = true;
+    }
+    foreach (array_keys($others) as $host) {
+        $number = (int)preg_replace('/\D/', '', $host);
+        $other = statusFetchJson("https://$host/api/stats");
+        $otherHeight = is_int($other['network']['height'] ?? null) ? $other['network']['height'] : null;
+        if ($otherHeight === null) {
+            $checks["pool-$number"] = ['label' => "Mining pool $number", 'state' => 'down', 'at' => null, 'detail' => "$host did not answer"];
+            continue;
+        }
+        $behind = $height > 0 ? abs($height - $otherHeight) : 0;
+        $miners = (is_int($other['pool']['miners'] ?? null) ? $other['pool']['miners'] : 0) + (is_int($other['solo']['miners'] ?? null) ? $other['solo']['miners'] : 0);
+        $paying = ($other['config']['paymentsEnabled'] ?? null) === true;
+        $checks["pool-$number"] = ['label' => "Mining pool $number", 'state' => $behind <= 3 && $paying ? 'ok' : 'warn', 'at' => $now,
+            'detail' => 'Height ' . number_format($otherHeight) . ($behind > 3 ? ", $behind blocks from the public node" : '') . ", $miners miners" . ($paying ? '' : ', payouts not switched on')];
+    }
+
     // Faucet: worker heartbeat (every cycle) and how long the funds last.
     $faucetConfig = is_file(dirname(__DIR__) . '/faucet/lib.php') ? (static function () { require_once dirname(__DIR__) . '/faucet/lib.php'; return faucetConfig(); })() : null;
     $beat = $faucetConfig ? statusReadJson(faucetHeartbeatPath()) : null;
