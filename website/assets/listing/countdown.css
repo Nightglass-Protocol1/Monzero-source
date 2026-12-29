@@ -1,0 +1,14 @@
+/* Exchange opening countdown (assets/listing/countdown.js). Hidden until the script fills it. */
+.listing-countdown[hidden]{display:none!important}
+.listing-countdown{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 28px;box-sizing:border-box;padding:14px 20px;background:var(--surface,#09151c);border:1px solid var(--line,rgba(63,223,232,.2));border-radius:12px;color:var(--ink,#f1f8f8);font:15px/1.5 var(--sans,'DM Sans',Arial,sans-serif)}
+.listing-countdown p{margin:0;max-width:none;color:inherit;font-size:15px}
+.listing-countdown small{display:block;color:var(--muted,#b0c1c0);font-size:13px}
+.listing-clock{display:flex;gap:8px;font-variant-numeric:tabular-nums}
+.listing-clock span{display:grid;justify-items:center;min-width:50px;padding:6px 4px;border:1px solid var(--line,rgba(63,223,232,.2));border-radius:8px;font-size:11px;line-height:1.3;color:var(--muted,#b0c1c0)}
+.listing-clock b{font-size:22px;font-weight:600;line-height:1.2;color:var(--accent,#3fdfe8)}
+.listing-countdown a{display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding:8px 18px;border-radius:8px;background:var(--accent,#3fdfe8);color:#092820;font-weight:600;text-decoration:none}
+.listing-countdown a:hover{filter:brightness(1.08)}
+.listing-countdown a:focus-visible{outline:3px solid var(--accent,#3fdfe8);outline-offset:3px}
+.listing-countdown.listing-bar{border-width:0 0 1px;border-radius:0}
+.listing-countdown:not(.listing-bar){margin:24px 0}
+@media(max-width:560px){.listing-countdown{text-align:center;padding:14px 12px}.listing-countdown p,.listing-countdown a{width:100%;justify-content:center}}

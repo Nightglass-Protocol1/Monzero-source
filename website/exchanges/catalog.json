@@ -1,1 +1,56 @@
-{"schema":"monzero-exchanges-v1","updated_at":"2026-11-15","records":[{"id":"noirtrade","exchange":"NoirTrade","status":"live","note":"XMZ trades against USDT on NoirTrade, listed 11 November 2026. NoirTrade is a separate business that holds your coins while they are on the exchange. Live price and order book are on the Markets page.","updated_at":"2026-11-15","application_date":"2026-11-11","listing_fee":null,"funding":null,"announcements":[{"label":"Live XMZ price and order book","url":"/markets/"}],"pair":"XMZ/USDT","trading_url":"https://noirtrade.com/trade?pair=XMZ_USDT","deposits":"enabled","withdrawals":"enabled","trading":"active","last_verified":"2026-11-15","verification_url":"https://noirtrade.com/markets"}]}
+{
+ "schema": "monzero-exchanges-v1",
+ "updated_at": "2026-12-28",
+ "records": [
+  {
+   "id": "xendris",
+   "exchange": "Xendris",
+   "status": "live",
+   "note": "XMZ trades against USDT on Xendris, opened 28 December 2026. Xendris is a separate business that holds your coins while they are on the exchange. Check its deposit and withdrawal limits before you send anything.",
+   "updated_at": "2026-12-28",
+   "application_date": "2026-12-22",
+   "listing_fee": null,
+   "funding": null,
+   "announcements": [
+    {
+     "label": "XMZ deposit and withdrawal limits on Xendris",
+     "url": "https://xendris.com/coins/xmz"
+    },
+    {
+     "label": "Announcement on X",
+     "url": "https://x.com/MonzeroXMZ/status/2137512343462375706"
+    }
+   ],
+   "pair": "XMZ/USDT",
+   "trading_url": "https://xendris.com/trade/XMZ-USDT",
+   "deposits": "enabled",
+   "withdrawals": "enabled",
+   "trading": "active",
+   "last_verified": "2026-12-28",
+   "verification_url": "https://xendris.com/coins/xmz"
+  },
+  {
+   "id": "noirtrade",
+   "exchange": "NoirTrade",
+   "status": "live",
+   "note": "XMZ trades against USDT on NoirTrade, listed 11 November 2026. NoirTrade is a separate business that holds your coins while they are on the exchange. Trading is thin, so check the price and order book first.",
+   "updated_at": "2026-12-28",
+   "application_date": "2026-11-11",
+   "listing_fee": null,
+   "funding": null,
+   "announcements": [
+    {
+     "label": "Live XMZ price and order book",
+     "url": "/markets/"
+    }
+   ],
+   "pair": "XMZ/USDT",
+   "trading_url": "https://noirtrade.com/trade?pair=XMZ_USDT",
+   "deposits": "enabled",
+   "withdrawals": "enabled",
+   "trading": "active",
+   "last_verified": "2026-12-28",
+   "verification_url": "https://noirtrade.com/api/v1/tickers"
+  }
+ ]
+}

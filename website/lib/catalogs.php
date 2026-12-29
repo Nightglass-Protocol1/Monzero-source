@@ -102,7 +102,7 @@ function catalogExchanges(mixed $data, string $today): void {
 
 function catalogEcosystem(mixed $data, string $today): void {
     catalogTop($data, 'monzero-ecosystem-v1', 500, $today);
-    $categories = ['Mining pools', 'Wallet applications', 'Block explorers', 'Community projects', 'Developer libraries', 'Exchanges', 'Merchants', 'Educational resources'];
+    $categories = ['Mining pools', 'Wallet applications', 'Block explorers', 'Market data aggregators', 'Community projects', 'Developer libraries', 'Exchanges', 'Merchants', 'Educational resources'];
     $ids = [];
     foreach ($data->records as $i => $r) {
         $n = catalogRecordName($r, $i);

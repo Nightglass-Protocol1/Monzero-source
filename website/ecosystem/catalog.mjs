@@ -1,6 +1,6 @@
 // Reviewed ecosystem directory. Every entry names who operates it; third-party services are labelled.
 import {link} from '../exchanges/catalog.mjs';
-export const categories=Object.freeze(['Mining pools','Wallet applications','Block explorers','Community projects','Developer libraries','Exchanges','Merchants','Educational resources']);
+export const categories=Object.freeze(['Mining pools','Wallet applications','Block explorers','Market data aggregators','Community projects','Developer libraries','Exchanges','Merchants','Educational resources']);
 export const operators=Object.freeze({project:'Run by the Monzero project','third-party':'Third-party service'});
 const fail=()=>{throw Error('Invalid ecosystem catalog.');};
 const text=(v,max)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max&&!/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(v);
