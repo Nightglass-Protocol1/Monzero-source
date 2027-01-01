@@ -16,6 +16,8 @@ api setMyCommands '{"scope":{"type":"default"},"commands":[
   {"command":"stop","description":"Stop alerts for an address (or: all)"},
   {"command":"drop","description":"Hashrate-drop alert percent"},
   {"command":"offline","description":"Offline-worker alert minutes"},
+  {"command":"supply","description":"Circulating and total XMZ supply"},
+  {"command":"rate","description":"New XMZ per block and per day"},
   {"command":"help","description":"Show commands"}]}' '' default
 
 # All group chats: info commands anyone can use.
@@ -30,6 +32,8 @@ api setMyCommands '{"scope":{"type":"all_group_chats"},"commands":[
   {"command":"explorer","description":"Block explorer"},
   {"command":"security","description":"Report a security issue"},
   {"command":"price","description":"Price / listing status"},
+  {"command":"supply","description":"Circulating and total XMZ supply"},
+  {"command":"rate","description":"New XMZ per block and per day"},
   {"command":"report","description":"Reply to flag a message to mods"},
   {"command":"help","description":"Show commands"}]}' '' groups
 
@@ -46,6 +50,8 @@ api setMyCommands '{"scope":{"type":"all_chat_administrators"},"commands":[
   {"command":"modhelp","description":"Moderator command help"},
   {"command":"rules","description":"Group rules"},
   {"command":"scam","description":"Stay-safe / scam warning"},
-  {"command":"links","description":"Official Monzero links"}]}' '' admins
+  {"command":"links","description":"Official Monzero links"},
+  {"command":"supply","description":"Circulating and total XMZ supply"},
+  {"command":"rate","description":"New XMZ per block and per day"}]}' '' admins
 
 echo "Done. In @MonzeroOfficial, make the bot an admin with: Ban users, Delete messages, Pin messages."

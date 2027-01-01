@@ -13,7 +13,7 @@ const TG_MAX_TOTAL = 5000;
 const TG_CHECK_SECONDS = 300;
 const TG_DEFAULT_DROP = 50;      // percent below the usual hashrate
 const TG_DEFAULT_OFFLINE = 20;   // minutes with no hashrate
-const TG_HELP = "Monzero pool alerts\n\n/watch ADDRESS [name] - alerts for a pool address (up to 5)\n/list - what you watch\n/stop ADDRESS or /stop all - stop alerts and delete the address\n/drop PERCENT - alert when hashrate falls this far below usual (10-90, now %d%%)\n/offline MINUTES - alert after this long with no hashrate (10-240, now %d)\n/offers - live offers on the Monzero DEX\n\nThe website keeps this chat ID and the addresses you watch until you /stop. Alerts are best effort; the pool's own page is authoritative.";
+const TG_HELP = "Monzero pool alerts\n\n/watch ADDRESS [name] - alerts for a pool address (up to 5)\n/list - what you watch\n/stop ADDRESS or /stop all - stop alerts and delete the address\n/drop PERCENT - alert when hashrate falls this far below usual (10-90, now %d%%)\n/offline MINUTES - alert after this long with no hashrate (10-240, now %d)\n/offers - live offers on the Monzero DEX\n/supply - circulating and total XMZ\n/rate - new XMZ per block and per day\n\nThe website keeps this chat ID and the addresses you watch until you /stop. Alerts are best effort; the pool's own page is authoritative.";
 
 function tgPrivateDir(): string { $d = getenv('MONZERO_PRIVATE_DIR'); return is_string($d) && $d !== '' ? $d : dirname(__DIR__, 2) . '/monzero-private'; }
 
@@ -41,6 +41,7 @@ function tgConfig(): ?array {
         'otc_filter' => ($c['otc_filter'] ?? true) === true,
         // Finished DEX trades to the feed as they happen (off unless set: the hourly DEX post was turned off 2026-11-30).
         'feed_dex_fills' => ($c['feed_dex_fills'] ?? false) === true,
+        'supply_api' => is_string($c['supply_api'] ?? null) ? $c['supply_api'] : 'https://monzero.org/api/v1/supply/',
         'pool_stats' => is_string($c['pool_stats'] ?? null) ? $c['pool_stats'] : 'https://pool.monzero.org/api/stats'];
 }
 
@@ -525,7 +526,7 @@ const TG_MODHELP = "Moderator commands (admins only; reply to the user's message
     . "/del - delete the replied message\n"
     . "/pin - pin the replied message\n"
     . "/tradetopic - (in a topic) OTC cards go to this topic; /tradetopic off - back to where they are asked\n\n"
-    . "Info commands anyone can use: /rules /scam /faq /mining /wallet /dex /pool /explorer /security /links /price\n"
+    . "Info commands anyone can use: /rules /scam /faq /mining /wallet /dex /pool /explorer /security /links /price /supply /rate\n"
     . "OTC (anyone): /offers /sell /buy /cancel. Free-form buy/sell posts are deleted; names that pass for staff are muted (/unmute a false alarm).";
 
 function tgInfoResponses(): array {
@@ -546,6 +547,39 @@ function tgInfoResponses(): array {
         '/website' => "https://monzero.org", '/site' => "https://monzero.org",
         '/price' => "XMZ trades against USDT on NoirTrade. Live price, order book and trades: https://monzero.org/markets/\n\nAnyone offering to sell you XMZ in DMs is a scammer.",
     ];
+}
+
+// /supply and /rate: live figures from the site's own supply API. "Rate" is the emission rate
+// (new coins per block), not a price; /price covers the markets.
+const TG_SUPPLY_COMMANDS = ['/supply' => 'supply', '/circulating' => 'supply', '/rate' => 'rate', '/emission' => 'rate'];
+
+function tgSupplyReply(array $config, string $view): string {
+    $context = stream_context_create(['http' => ['timeout' => 8, 'ignore_errors' => true, 'follow_location' => 0]]);
+    $body = @file_get_contents($config['supply_api'], false, $context, 0, 65536);
+    return tgSupplyText(is_string($body) ? json_decode($body, true) : null, $view)
+        ?? "The supply figures are not available right now. Try again in a minute, or see https://monzero.org/explorer/";
+}
+
+// The message for one API answer, or null when the answer is not usable.
+function tgSupplyText(mixed $answer, string $view): ?string {
+    $d = is_array($answer) && ($answer['schema'] ?? null) === 'monzero-api-v1' ? ($answer['data'] ?? null) : null;
+    if (!is_array($d) || !is_int($d['height'] ?? null) || $d['height'] <= 0) return null;
+    foreach (['total_atomic', 'circulating_atomic'] as $k)
+        if (!is_string($d[$k] ?? null) || !preg_match('/\A[1-9]\d{0,24}\z/', $d[$k])) return null;
+    // Reward of the next block, before any penalty: (100,000,000 XMZ - mined so far) / 2^19, never under 3.26 XMZ
+    $reward = gmp_div_q(gmp_sub('10000000000000000000', $d['total_atomic']), gmp_pow(2, 19));
+    $tail = gmp_cmp($reward, '326000000000') <= 0;
+    if ($tail) $reward = gmp_init('326000000000');
+    $whole = static fn(string $atomic): string => number_format((int)gmp_strval(gmp_div_q($atomic, '100000000000')));   // rounded down
+    $each = (float)gmp_strval($reward) / 1e11;
+    $day = $each * 720;
+    $block = number_format($d['height']);
+    if ($view === 'supply')
+        return "XMZ supply at block $block\n\nCirculating: " . $whole($d['circulating_atomic']) . " XMZ\nTotal mined: " . $whole($d['total_atomic']) . " XMZ\nMaximum: none (3.26 XMZ per block forever once the curve ends)\n\n"
+            . 'New coins: about ' . number_format($each, 2) . ' XMZ per block, ' . number_format($day) . " XMZ per day\n\nCirculating leaves out the newest 60 blocks' rewards, which are still locked.\nNo premine, no ICO: every coin was mined.";
+    return "XMZ emission rate at block $block\n\nPer block: about " . number_format($each, 2) . " XMZ (one block every 2 minutes)\nPer day: about " . number_format($day) . ' XMZ, '
+        . number_format($day / ((float)$d['total_atomic'] / 1e11) * 100, 2) . "% of the total mined so far\n\n"
+        . ($tail ? 'The reward has reached its floor and stays at 3.26 XMZ per block.' : 'The reward falls a little with every block until it reaches 3.26 XMZ, then stays there.');
 }
 
 function tgUserName(array $u): string {
@@ -596,6 +630,7 @@ function tgGroupHandle(array $config, array $message): ?string {
     if (in_array($command, ['/sell', '/buy', '/cancel', '/offers'], true)) return tgOtcCommand($config, $message, $command, $arg);
     $info = tgInfoResponses();
     if (isset($info[$command])) return $info[$command];
+    if (isset(TG_SUPPLY_COMMANDS[$command])) return tgSupplyReply($config, TG_SUPPLY_COMMANDS[$command]);
 
     // /report: any member can flag a message to the mods
     if ($command === '/report') {
@@ -729,6 +764,11 @@ function tgHandle(array $update): ?string {
         case '/start':
         case '/help':
             return sprintf(TG_HELP, $settings['drop_percent'], $settings['offline_minutes']);
+        case '/supply':
+        case '/circulating':
+        case '/rate':
+        case '/emission':
+            return $config ? tgSupplyReply($config, TG_SUPPLY_COMMANDS[$command]) : null;
         case '/offers':
             if ($config) tgOtcSendOffers($config, $chat, time());
             return null;
