@@ -96,10 +96,12 @@ function v1Transport(string $body, string $path = '/json_rpc'): array {
     if (!in_array($path, ['/json_rpc', '/get_transactions'], true)) throw new LogicException('Path not allowed');
     $url = V1_NODE_RPC . $path;
     if (function_exists('curl_init')) {
+        // One handle for the whole request: calls after the first reuse the connection to the node.
+        static $curl = null;
+        $curl ??= curl_init();
         $response = '';
-        $curl = curl_init($url);
         curl_setopt_array($curl, [
-            CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body,
+            CURLOPT_URL => $url, CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
             CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$response): int {
@@ -111,7 +113,6 @@ function v1Transport(string $body, string $path = '/json_rpc'): array {
         ]);
         $ok = curl_exec($curl);
         $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        curl_close($curl);
         return [$ok === false ? false : $response, $status];
     }
     $context = stream_context_create(['http' => [
@@ -149,7 +150,9 @@ function v1Rpc(string $method, array $params = []): array {
 }
 
 // Cache a node observation under a fixed name; concurrent misses wait on one refresher.
-function v1Cached(string $name, int $ttl, callable $fetch): array {
+// With $staleFor, a refresh that fails answers with the last good value for that many seconds
+// past its normal life (its own observed_at says how old it is) instead of failing the request.
+function v1Cached(string $name, int $ttl, callable $fetch, int $staleFor = 0): array {
     if (!preg_match('/\A[a-z0-9-]{1,64}\z/', $name)) throw new LogicException('Invalid cache name');
     $path = v1StateDirectory() . "/cache-$name.json";
     if (is_link($path)) throw new RuntimeException('Cache unavailable');
@@ -159,9 +162,16 @@ function v1Cached(string $name, int $ttl, callable $fetch): array {
         @chmod($path, 0600);
         $cached = json_decode((string)stream_get_contents($file, 2 * V1_MAX_RESPONSE_BYTES), true);
         $now = time();
-        if (is_array($cached) && is_int($cached['observed_at'] ?? null) && $cached['observed_at'] <= $now
-            && $now - $cached['observed_at'] < $ttl && is_array($cached['value'] ?? null)) return $cached;
-        $entry = ['observed_at' => $now, 'value' => $fetch()];
+        $age = is_array($cached) && is_int($cached['observed_at'] ?? null) && $cached['observed_at'] <= $now
+            && is_array($cached['value'] ?? null) ? $now - $cached['observed_at'] : null;
+        if ($age !== null && $age < $ttl) return $cached;
+        try { $value = $fetch(); }
+        catch (Throwable $e) {
+            if ($age === null || $age >= $ttl + $staleFor) throw $e;
+            error_log("Monzero API v1: $name not refreshed, answering with the value from $age seconds ago: " . $e->getMessage());
+            return $cached;
+        }
+        $entry = ['observed_at' => $now, 'value' => $value];
         $bytes = json_encode($entry, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         rewind($file);
         if (ftruncate($file, 0) && fwrite($file, $bytes) === strlen($bytes)) fflush($file);
@@ -264,16 +274,20 @@ function v1Unavailable(): never {
 // none minted more than the emission rule allows), new blocks are added as they come; a block that
 // mints more than allowed stops the calculation. The checkpoint moves to 200 blocks below the tip
 // and is checked against the block hash, so a reorganisation cannot leave a wrong total.
-// Walked from the previous seed (block 12,949) on 19 Nov 2026 with the same per-block emission check
-const V1_SUPPLY_SEED = ['height' => 33804, 'generated' => '624432428613096564', 'hash' => '73bf38ca7473e514d2b8d687b7ccef96dccea0a17b9a273ac698e1b5b9f18ac1'];
+// Walked from the previous seed (block 33,804) on 1 Jan 2027 with the same per-block emission check
+const V1_SUPPLY_SEED = ['height' => 63230, 'generated' => '1136146721004250097', 'hash' => 'a488e3649c366dece12ccdb24d39c5afa537bfae2b17c6068f8a44090c486520'];
 const V1_MONEY_SUPPLY = '10000000000000000000';
 const V1_TAIL_REWARD = 326000000000;
 const V1_SPEED_SHIFT = 19;
 const V1_UNLOCK_BLOCKS = 60;
-const V1_SUPPLY_STEP = 200;    // blocks walked per request at most (see v1Supply)
+const V1_SUPPLY_DEPTH = 200;   // blocks this deep are final: walked once, then the checkpoint moves past them
+const V1_SUPPLY_STEP = 150;    // blocks whose fees are asked of the node per request at most (see v1SupplyWalk)
+const V1_SUPPLY_STALE = 3600;  // a failed refresh answers with the last total for up to this long (see v1Cached)
 
-function v1BlockFees(int $height): int {
-    $block = v1Rpc('get_block', ['height' => $height]);
+// Fees of one block, asked by hash so the answer can only belong to that block.
+function v1BlockFees(string $hash): int {
+    $block = v1Rpc('get_block', ['hash' => $hash]);
+    if (($block['block_header']['hash'] ?? null) !== $hash) throw new RuntimeException('Wrong block');
     $hashes = $block['tx_hashes'] ?? [];
     if (!is_array($hashes) || !$hashes) return 0;
     foreach ($hashes as $h) if (!v1Hash($h)) throw new RuntimeException('Bad transaction hash');
@@ -292,50 +306,91 @@ function v1BlockFees(int $height): int {
     return $fees;
 }
 
-function v1Supply(): array {
-    return v1Cached('supply', 300, static function (): array {
-        $path = v1StateDirectory() . '/supply-checkpoint.json';
-        $saved = json_decode((string)@file_get_contents($path), true);
-        $checkpoint = is_array($saved) && is_int($saved['height'] ?? null) && $saved['height'] >= V1_SUPPLY_SEED['height'] ? $saved : V1_SUPPLY_SEED;
-        $info = v1Rpc('get_info');
-        $tip = (int)$info['height'] - 1;
-        $generated = gmp_init($checkpoint['generated']);
-        $byHeight = [];
-        for ($start = $checkpoint['height']; $start <= $tip; $start += 1000) {
-            $range = v1Rpc('get_block_headers_range', ['start_height' => $start, 'end_height' => min($tip, $start + 999)]);
-            foreach ($range['headers'] ?? [] as $h) $byHeight[(int)$h['height']] = $h;
-        }
-        if (($byHeight[$checkpoint['height']]['hash'] ?? null) !== $checkpoint['hash']) {
-            if ($checkpoint !== V1_SUPPLY_SEED) { @unlink($path); throw new RuntimeException('Checkpoint left the main chain; recomputing from the audited seed'); }
-            throw new RuntimeException('Audited checkpoint is not on this chain');
-        }
-        $cap = gmp_init(V1_MONEY_SUPPLY);
-        $next = null;
-        $atUnlock = null;
-        // Each block with transactions costs two node requests, so a long walk cannot finish in one
-        // request: progress is saved as it goes (blocks at least 200 deep only, so a reorg cannot
-        // invalidate it) and a request does at most V1_SUPPLY_STEP blocks, then asks for a retry.
-        $stop = min($tip, $checkpoint['height'] + V1_SUPPLY_STEP);
-        $save = static function (array $c) use ($path): void { @file_put_contents($path, json_encode($c), LOCK_EX); };
+// One pass from a checkpoint to the tip. $headerAt(height) gives a block header and $feesOf(hash)
+// a block's fees: the costly part, two node requests for each block that has transactions.
+//   * Blocks at least V1_SUPPLY_DEPTH deep are final. They are walked once; the checkpoint then
+//     moves past them.
+//   * The newer blocks are walked on every pass, because a reorganisation can still replace them.
+//     Their fees are remembered by block hash ($known), so a pass asks the node only about blocks
+//     it has not seen, and a replaced block (another hash) is asked again.
+//   * A pass asks for at most V1_SUPPLY_STEP blocks' fees. A long walk (a new deployment, a
+//     cleared temporary directory) stops there and asks for a retry; what it learned is saved.
+// $persist(checkpoint or null, fees) saves progress: every 25 blocks asked, and when the pass
+// ends, however it ends.
+function v1SupplyWalk(array $checkpoint, int $tip, callable $headerAt, callable $feesOf, array $known, callable $persist): array {
+    $generated = gmp_init($checkpoint['generated']);
+    $cap = gmp_init(V1_MONEY_SUPPLY);
+    $final = $tip - V1_SUPPLY_DEPTH;
+    $next = null;
+    $atUnlock = null;
+    $recent = [];
+    $asked = 0;
+    $unsaved = 0;
+    $complete = false;
+    try {
         for ($height = $checkpoint['height'] + 1; $height <= $tip; $height++) {
-            $h = $byHeight[$height] ?? null;
-            if (!is_array($h) || !is_int($h['reward'] ?? null)) throw new RuntimeException('Missing block header');
+            $h = $headerAt($height);
+            if (!is_array($h) || !is_int($h['reward'] ?? null) || !v1Hash($h['hash'] ?? null)) throw new RuntimeException('Missing block header');
+            $fees = 0;
+            if ((int)($h['num_txes'] ?? 0) > 0) {
+                $fees = $known[$h['hash']] ?? null;
+                if (!is_int($fees) || $fees < 0) {
+                    if ($asked >= V1_SUPPLY_STEP) throw new RuntimeException('Supply is catching up with the chain; retry shortly');
+                    $fees = $feesOf($h['hash']);
+                    $asked++;
+                    $unsaved++;
+                }
+                if ($height > $final) $recent[$h['hash']] = $fees;
+            }
             $allowed = gmp_div_q(gmp_sub($cap, $generated), gmp_pow(2, V1_SPEED_SHIFT));
             if (gmp_cmp($allowed, V1_TAIL_REWARD) < 0) $allowed = gmp_init(V1_TAIL_REWARD);
-            $minted = gmp_sub(gmp_init($h['reward']), (int)($h['num_txes'] ?? 0) > 0 ? v1BlockFees($height) : 0);
+            $minted = gmp_sub(gmp_init($h['reward']), $fees);
             if (gmp_cmp($minted, $allowed) > 0) throw new RuntimeException("Block $height minted more than allowed");
             $generated = gmp_add($generated, $minted);
             if ($height === $tip - V1_UNLOCK_BLOCKS) $atUnlock = gmp_strval($generated);
-            if ($height <= $tip - 200) $next = ['height' => $height, 'generated' => gmp_strval($generated), 'hash' => $h['hash']];
-            if ($next && $height % 100 === 0) $save($next);
-            if ($height >= $stop && $stop < $tip) {
-                if ($next) $save($next);
-                throw new RuntimeException('Supply is catching up with the chain; retry shortly');
-            }
+            if ($height <= $final) $next = ['height' => $height, 'generated' => gmp_strval($generated), 'hash' => $h['hash']];
+            if ($unsaved >= 25) { $persist($next, $recent + $known); $unsaved = 0; }
         }
-        if ($next) $save($next);
-        return ['height' => $tip + 1, 'total_atomic' => gmp_strval($generated), 'circulating_atomic' => $atUnlock ?? gmp_strval($generated)];
-    });
+        $complete = true;
+    } finally {
+        // A finished pass keeps only the fees of blocks that can still change; an unfinished one
+        // keeps everything it knew as well, for the passes that follow.
+        $persist($next, $complete ? $recent : $recent + $known);
+    }
+    return ['height' => $tip + 1, 'total_atomic' => gmp_strval($generated), 'circulating_atomic' => $atUnlock ?? gmp_strval($generated)];
+}
+
+function v1Supply(): array {
+    return v1Cached('supply', 300, static function (): array {
+        $directory = v1StateDirectory();
+        $path = "$directory/supply-checkpoint.json";
+        $feesPath = "$directory/supply-fees.json";
+        $saved = json_decode((string)@file_get_contents($path), true);
+        $checkpoint = is_array($saved) && is_int($saved['height'] ?? null) && $saved['height'] >= V1_SUPPLY_SEED['height'] ? $saved : V1_SUPPLY_SEED;
+        $known = json_decode((string)@file_get_contents($feesPath), true);
+        $info = v1Rpc('get_info');
+        $tip = (int)$info['height'] - 1;
+        if ($tip < $checkpoint['height']) throw new RuntimeException('The node is behind the saved checkpoint');
+        // Headers come 1,000 at a time, as the walk reaches them.
+        $byHeight = [];
+        $headerAt = static function (int $height) use ($tip, &$byHeight): ?array {
+            if (!isset($byHeight[$height])) {
+                $byHeight = [];
+                $range = v1Rpc('get_block_headers_range', ['start_height' => $height, 'end_height' => min($tip, $height + 999)]);
+                foreach ($range['headers'] ?? [] as $h) $byHeight[(int)$h['height']] = $h;
+            }
+            return $byHeight[$height] ?? null;
+        };
+        if (($headerAt($checkpoint['height'])['hash'] ?? null) !== $checkpoint['hash']) {
+            if ($checkpoint !== V1_SUPPLY_SEED) { @unlink($path); throw new RuntimeException('Checkpoint left the main chain; recomputing from the audited seed'); }
+            throw new RuntimeException('Audited checkpoint is not on this chain');
+        }
+        $persist = static function (?array $next, array $fees) use ($path, $feesPath): void {
+            if ($next) @file_put_contents($path, json_encode($next), LOCK_EX);
+            @file_put_contents($feesPath, json_encode((object)array_slice($fees, 0, 1000, true)), LOCK_EX);
+        };
+        return v1SupplyWalk($checkpoint, $tip, $headerAt, 'v1BlockFees', is_array($known) ? $known : [], $persist);
+    }, V1_SUPPLY_STALE);
 }
 
 // Atomic units to a decimal XMZ string (11 decimals, trailing zeros trimmed).
